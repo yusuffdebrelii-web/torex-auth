@@ -363,6 +363,24 @@ public static class AccountServer
             return Write(ctx, 200, new { ok = true, username });
         });
 
+        app.MapPost("/api/admin/delete-user", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, out var err)) return err!;
+            var body = await ReadJson<AdminDeleteUserInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier))
+                return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı veya e-posta gerekli." });
+
+            bool found;
+            string? username;
+            lock (db)
+            {
+                (found, username) = state.DeleteUser(db, body.Identifier.Trim());
+            }
+            if (!found) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+            log($"[admin] Hesap kaldırıldı: {username}");
+            return Write(ctx, 200, new { ok = true, username });
+        });
+
         app.MapGet("/admin", () => Results.Content(AdminHtml, "text/html; charset=utf-8"));
 
         app.MapFallback(async (HttpContext ctx) =>
@@ -454,6 +472,7 @@ public static class AccountServer
     private sealed record LoginInput(string? Identifier, string? Password);
     private sealed record AdminBanInput(string Identifier, string? Reason, int? DurationMinutes);
     private sealed record AdminUnbanInput(string Identifier);
+    private sealed record AdminDeleteUserInput(string Identifier);
 
     private const string AdminHtml = """
         <!doctype html>
@@ -478,6 +497,7 @@ public static class AccountServer
             .btn-g { background:#241d38; color:var(--txt); border:1px solid var(--bd); }
             .btn-d { background:#3a1720; color:#fca5a5; border:1px solid #7f1d1d; }
             .btn-ok { background:#143322; color:#86efac; border:1px solid #166534; }
+            .act { display:flex; gap:6px; flex-wrap:wrap; }
             table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
             th, td { text-align:left; padding:10px 8px; border-bottom:1px solid #261f3a; }
             th { color:var(--mut); font-size:11px; text-transform:uppercase; }
@@ -491,7 +511,7 @@ public static class AccountServer
         <body>
           <div class="wrap">
             <h1>TorexAuth Yönetim Paneli</h1>
-            <div class="sub">Kullanıcıları görüntüle, ara, süreli veya kalıcı banla ve ban kaldır.</div>
+            <div class="sub">Kullanıcıları görüntüle, ara, süreli veya kalıcı banla, ban kaldır ve hesap kaldır.</div>
 
             <div class="card">
               <div class="row">
@@ -543,15 +563,16 @@ public static class AccountServer
                   const status = banned
                     ? '<span class="pill p-bad">Banlı</span>'
                     : (u.verified ? '<span class="pill p-ok">Doğrulandı</span>' : '<span class="pill p-mut">Bekliyor</span>');
-                  const btn = banned
+                  const banBtn = banned
                     ? `<button class="btn-ok" onclick="unbanUser('${esc(u.username)}')">Banı Kaldır</button>`
                     : `<button class="btn-d" onclick="banUser('${esc(u.username)}')">Banla</button>`;
+                  const delBtn = `<button class="btn-g" onclick="deleteUser('${esc(u.username)}')">Hesap Kaldır</button>`;
                   return `<tr>
                     <td><b>${esc(u.username)}</b></td>
                     <td>${esc(u.email)}</td>
                     <td>${status}</td>
                     <td>${esc(banText)}${u.banReason ? ' · ' + esc(u.banReason) : ''}</td>
-                    <td>${btn}</td>
+                    <td><div class="act">${banBtn}${delBtn}</div></td>
                   </tr>`;
                 }).join('');
               } catch (e) { setMsg('Bağlantı hatası: ' + e.message); }
@@ -579,6 +600,17 @@ public static class AccountServer
               });
               const data = await res.json();
               setMsg(data.ok ? (username + ' banı kaldırıldı.') : (data.error || 'İşlem başarısız'));
+              loadUsers();
+            }
+
+            async function deleteUser(username) {
+              if (!confirm(username + ' hesabı kalıcı olarak kaldırılsın mı?')) return;
+              const res = await fetch('/api/admin/delete-user', {
+                method: 'POST', headers: hdrs(),
+                body: JSON.stringify({ identifier: username })
+              });
+              const data = await res.json();
+              setMsg(data.ok ? (username + ' hesabı kaldırıldı.') : (data.error || 'Hesap kaldırılamadı'));
               loadUsers();
             }
 
@@ -1135,6 +1167,40 @@ public static class AccountServer
                 upd.Parameters.AddWithValue("@id", userId);
                 upd.ExecuteNonQuery();
             }
+            return (true, username);
+        }
+
+        public (bool Found, string? Username) DeleteUser(SqliteConnection db, string identifier)
+        {
+            long userId;
+            string username;
+            string email;
+            using (var q = db.CreateCommand())
+            {
+                q.CommandText = "SELECT id, username, email FROM users WHERE username_lower = @id OR email = @id LIMIT 1";
+                q.Parameters.AddWithValue("@id", identifier.ToLowerInvariant());
+                using var r = q.ExecuteReader();
+                if (!r.Read()) return (false, null);
+                userId = r.GetInt64(0);
+                username = r.GetString(1);
+                email = r.GetString(2);
+            }
+
+            using var tx = db.BeginTransaction();
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    DELETE FROM sessions WHERE user_id = @uid;
+                    DELETE FROM login_logs WHERE user_id = @uid;
+                    DELETE FROM verification_codes WHERE email = @em;
+                    DELETE FROM users WHERE id = @uid;
+                    """;
+                cmd.Parameters.AddWithValue("@uid", userId);
+                cmd.Parameters.AddWithValue("@em", email);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
             return (true, username);
         }
 
