@@ -102,8 +102,11 @@ public static class AccountServer
 
         var state = new ServerState(
             log,
-            Environment.GetEnvironmentVariable("RESEND_API_KEY"),
-            Environment.GetEnvironmentVariable("MAIL_FROM") ?? "TorexLauncher <onboarding@resend.dev>");
+            Environment.GetEnvironmentVariable("EMAILJS_SERVICE_ID"),
+            Environment.GetEnvironmentVariable("EMAILJS_TEMPLATE_ID"),
+            Environment.GetEnvironmentVariable("EMAILJS_PUBLIC_KEY"),
+            Environment.GetEnvironmentVariable("EMAILJS_PRIVATE_KEY"));
+
         var adminKey = !string.IsNullOrWhiteSpace(options.AdminKey)
             ? options.AdminKey.Trim()
             : Environment.GetEnvironmentVariable("ADMIN_KEY")?.Trim();
@@ -681,19 +684,39 @@ public static class AccountServer
         private const long RateWindowMs = 5 * 60 * 1000;
 
         private readonly Action<string> _log;
-        private readonly string? _resendApiKey;
-        private readonly string _mailFrom;
+        private readonly string? _emailJsServiceId;
+        private readonly string? _emailJsTemplateId;
+        private readonly string? _emailJsPublicKey;
+        private readonly string? _emailJsPrivateKey;
         private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
         private readonly ConcurrentDictionary<string, Queue<long>> _rate = new();
 
-        public ServerState(Action<string> log, string? resendApiKey, string mailFrom)
+        public ServerState(
+            Action<string> log,
+            string? emailJsServiceId = null,
+            string? emailJsTemplateId = null,
+            string? emailJsPublicKey = null,
+            string? emailJsPrivateKey = null)
         {
             _log = log;
-            _resendApiKey = string.IsNullOrWhiteSpace(resendApiKey) ? null : resendApiKey.Trim();
-            _mailFrom = mailFrom;
+            _emailJsServiceId = string.IsNullOrWhiteSpace(emailJsServiceId)
+                ? Environment.GetEnvironmentVariable("EMAILJS_SERVICE_ID")?.Trim()
+                : emailJsServiceId.Trim();
+            _emailJsTemplateId = string.IsNullOrWhiteSpace(emailJsTemplateId)
+                ? Environment.GetEnvironmentVariable("EMAILJS_TEMPLATE_ID")?.Trim()
+                : emailJsTemplateId.Trim();
+            _emailJsPublicKey = string.IsNullOrWhiteSpace(emailJsPublicKey)
+                ? Environment.GetEnvironmentVariable("EMAILJS_PUBLIC_KEY")?.Trim()
+                : emailJsPublicKey.Trim();
+            _emailJsPrivateKey = string.IsNullOrWhiteSpace(emailJsPrivateKey)
+                ? Environment.GetEnvironmentVariable("EMAILJS_PRIVATE_KEY")?.Trim()
+                : emailJsPrivateKey.Trim();
         }
 
-        public bool DevMode => _resendApiKey is null;
+        public bool DevMode =>
+            string.IsNullOrWhiteSpace(_emailJsServiceId) ||
+            string.IsNullOrWhiteSpace(_emailJsTemplateId) ||
+            string.IsNullOrWhiteSpace(_emailJsPublicKey);
 
         public bool AllowRequest(string ip)
         {
@@ -755,6 +778,7 @@ public static class AccountServer
                 del.Parameters.AddWithValue("@e", email);
                 del.ExecuteNonQuery();
             }
+
             var code = AccountCrypto.NewCode();
             using (var ins = db.CreateCommand())
             {
@@ -1141,23 +1165,33 @@ public static class AccountServer
             ins.ExecuteNonQuery();
         }
 
-        // --- E-posta (Resend) ---
+        // --- E-posta (EmailJS) ---
         public async Task<(bool ok, string? error)> SendCodeAsync(string email, string username, string code)
         {
-            if (_resendApiKey is null) return (true, null);
+            if (DevMode) return (true, null);
+
             try
             {
-                var payload = new
+                var payload = new Dictionary<string, object?>
                 {
-                    from = _mailFrom,
-                    to = new[] { email },
-                    subject = "MCLAUNCHER doğrulama kodun",
-                    html = $"<div style=\"font-family:Arial,sans-serif;background:#0b0f14;color:#e6edf5;padding:28px;border-radius:12px\"><h2 style=\"margin:0 0 12px\">MCLAUNCHER</h2><p>Merhaba <b>{WebUtility.HtmlEncode(username)}</b>,</p><p>Hesabını doğrulamak için 6 haneli kodun:</p><div style=\"font-size:30px;font-weight:800;letter-spacing:8px;color:#4ade80;margin:14px 0\">{code}</div><p>Bu kod 10 dakika geçerlidir. Bu isteği sen yapmadıysan bu e-postayı yok sayabilirsin.</p></div>"
+                    ["service_id"] = _emailJsServiceId,
+                    ["template_id"] = _emailJsTemplateId,
+                    ["user_id"] = _emailJsPublicKey,
+                    ["template_params"] = new Dictionary<string, object?>
+                    {
+                        ["to_email"] = email,
+                        ["username"] = username,
+                        ["code"] = code
+                    }
                 };
-                using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.resend.com/emails");
-                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _resendApiKey);
-                req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-                using var res = await _http.SendAsync(req);
+
+                if (!string.IsNullOrWhiteSpace(_emailJsPrivateKey))
+                {
+                    payload["accessToken"] = _emailJsPrivateKey;
+                }
+
+                using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+                using var res = await _http.PostAsync("https://api.emailjs.com/api/v1.0/email/send", content);
                 if (!res.IsSuccessStatusCode)
                 {
                     var body = await res.Content.ReadAsStringAsync();
