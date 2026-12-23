@@ -164,6 +164,19 @@ public sealed class AuthClient : IDisposable
         return null;
     }
 
+    private static long? Long(JsonElement? json, string name)
+    {
+        if (json is not { ValueKind: JsonValueKind.Object } j) return null;
+        if (!j.TryGetProperty(name, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.Number)
+        {
+            if (el.TryGetInt64(out var l)) return l;
+            if (el.TryGetDouble(out var d)) return (long)d;
+        }
+        if (el.ValueKind == JsonValueKind.String && long.TryParse(el.GetString(), out var s)) return s;
+        return null;
+    }
+
     private static bool? Bool(JsonElement? json, string name)
     {
         if (json is not { ValueKind: JsonValueKind.Object } j) return null;
@@ -201,6 +214,10 @@ public sealed class AuthClient : IDisposable
             DevCode = Str(json, "devCode"),
             RemainingAttempts = Int(json, "remainingAttempts"),
             RetryAfterSec = Int(json, "retryAfterSec"),
+            Banned = Bool(json, "banned") ?? false,
+            BanReason = Str(json, "reason"),
+            BannedUntil = Long(json, "bannedUntil") ?? 0,
+            BanUsername = Str(json, "username"),
             User = ParseUser(json),
             Token = ok ? token : null
         };
@@ -227,7 +244,14 @@ public sealed class AuthClient : IDisposable
                         return new AuthSession(user, _apiBase, true);
                     }
                 }
-                if (status == 401)
+                if (status == 403 && Bool(json, "banned") == true)
+                {
+                    // Admin banı: oturum sunucuda iptal edildi; yerel oturumu da temizle ve nedeni istemciye taşı.
+                    ClearSession();
+                    return new AuthSession(null, _apiBase, true, true,
+                        Str(json, "reason"), Long(json, "bannedUntil") ?? -1);
+                }
+                if (status == 401 || status == 403)
                 {
                     ClearSession();
                     return new AuthSession(null, _apiBase, true);

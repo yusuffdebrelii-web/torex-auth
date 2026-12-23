@@ -248,6 +248,11 @@ public static class AccountServer
                 {
                     ok = false,
                     error = result.Error,
+                    banned = result.Banned ? true : (bool?)null,
+                    reason = result.Banned ? result.BanReason : null,
+                    bannedUntil = result.Banned ? result.BannedUntil : (long?)null,
+                    permanent = result.Banned ? result.BannedUntil < 0 : (bool?)null,
+                    username = result.Banned ? result.User?.Username : null,
                     needsVerification = result.NeedsVerification ? true : (bool?)null,
                     email = result.NeedsVerification ? result.User?.Email : null,
                     remainingAttempts = result.RemainingAttempts,
@@ -282,15 +287,27 @@ public static class AccountServer
             var token = BearerToken(ctx);
             if (string.IsNullOrEmpty(token))
                 return Write(ctx, 401, new { ok = false, error = "Oturum belirteci gerekli." });
-            AccountUser? user;
+            TokenCheck check;
             lock (db)
             {
-                user = state.GetUserByToken(db, token);
+                check = state.CheckToken(db, token);
             }
-            if (user is null)
-                return Write(ctx, 401, new { ok = false, error = "Oturum geçersiz veya süresi dolmuş." });
+            if (check.Status == 200 && check.User is not null)
+                return Write(ctx, 200, new { ok = true, user = PublicUser(check.User) });
+            if (check.Status == 403)
+            {
+                return Write(ctx, 403, new
+                {
+                    ok = false,
+                    banned = true,
+                    error = check.Error ?? "Banlandınız.",
+                    reason = check.BanReason,
+                    bannedUntil = check.BannedUntil,
+                    permanent = check.BannedUntil < 0
+                });
+            }
             await Task.CompletedTask;
-            return Write(ctx, 200, new { ok = true, user = PublicUser(user) });
+            return Write(ctx, 401, new { ok = false, error = check.Error ?? "Oturum geçersiz veya süresi dolmuş." });
         });
 
         // ---------- Yönetim (Admin) ----------
@@ -601,7 +618,9 @@ public static class AccountServer
                 user_id INTEGER NOT NULL,
                 created_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL,
-                ip TEXT
+                ip TEXT,
+                revoked_reason TEXT,
+                revoked_at INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
             CREATE TABLE IF NOT EXISTS login_logs (
@@ -617,6 +636,8 @@ public static class AccountServer
         cmd.ExecuteNonQuery();
         EnsureColumn(db, "users", "banned_until", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(db, "users", "ban_reason", "TEXT");
+        EnsureColumn(db, "sessions", "revoked_reason", "TEXT");
+        EnsureColumn(db, "sessions", "revoked_at", "INTEGER");
     }
 
     private static void EnsureColumn(SqliteConnection db, string table, string column, string def)
@@ -638,6 +659,8 @@ public static class AccountServer
 
     private sealed record VerifyOutcome(int Status, bool Ok, AccountUser? User, string? Token, string? Error, int? RemainingAttempts = null);
 
+    private sealed record TokenCheck(int Status, AccountUser? User, string? BanReason, bool Banned, long BannedUntil, string? Error);
+
     private sealed record LoginOutcome(
         int Status,
         bool Ok,
@@ -647,7 +670,10 @@ public static class AccountServer
         bool NeedsVerification = false,
         int? RemainingAttempts = null,
         int? RetryAfterSec = null,
-        List<string>? Logs = null);
+        List<string>? Logs = null,
+        bool Banned = false,
+        string? BanReason = null,
+        long BannedUntil = 0);
 
     private sealed class ServerState
     {
@@ -868,11 +894,9 @@ public static class AccountServer
             if (bannedUntil < 0 || bannedUntil > now)
             {
                 LogLogin(db, userId, username, ip, false, "banli", now);
-                var reasonText = string.IsNullOrWhiteSpace(banReason) ? "" : $" Sebep: {banReason}";
-                var msg = bannedUntil < 0
-                    ? $"Bu hesap kalıcı olarak yasaklandı.{reasonText}"
-                    : $"Bu hesap geçici olarak yasaklandı ({Math.Max(1, (int)Math.Ceiling((bannedUntil - now) / 60000.0))} dk kaldı).{reasonText}";
-                return new LoginOutcome(403, false, null, null, msg, Logs: logs);
+                var msg = BuildBanMessage(bannedUntil, now, banReason);
+                return new LoginOutcome(403, false, user, null, msg, Logs: logs,
+                    Banned: true, BanReason: string.IsNullOrWhiteSpace(banReason) ? null : banReason.Trim(), BannedUntil: bannedUntil);
             }
 
             if (lockedUntil is > 0 && lockedUntil > now)
@@ -962,22 +986,53 @@ public static class AccountServer
             return token;
         }
 
-        public AccountUser? GetUserByToken(SqliteConnection db, string token)
+        private static string BuildBanMessage(long bannedUntil, long now, string? banReason)
+        {
+            var reasonText = string.IsNullOrWhiteSpace(banReason) ? "" : $" Sebep: {banReason.Trim()}";
+            return bannedUntil < 0
+                ? $"Banlandınız. Bu hesap kalıcı olarak yasaklandı.{reasonText}"
+                : $"Banlandınız. Bu hesap geçici olarak yasaklandı ({Math.Max(1, (int)Math.Ceiling((bannedUntil - now) / 60000.0))} dk kaldı).{reasonText}";
+        }
+
+        public TokenCheck CheckToken(SqliteConnection db, string token)
         {
             var now = AccountCrypto.Now();
-            using var q = db.CreateCommand();
-            q.CommandText = """
-                SELECT u.username, u.email, u.uuid, u.created_at, s.expires_at, u.banned_until
-                FROM sessions s JOIN users u ON u.id = s.user_id
-                WHERE s.token_hash = @h LIMIT 1
-                """;
-            q.Parameters.AddWithValue("@h", AccountCrypto.Sha256Hex(token));
-            using var r = q.ExecuteReader();
-            if (!r.Read()) return null;
-            if (r.GetInt64(4) < now) return null;
-            var bannedUntil = r.IsDBNull(5) ? 0 : r.GetInt64(5);
-            if (bannedUntil < 0 || bannedUntil > now) return null;
-            return new AccountUser(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3));
+            using (var q = db.CreateCommand())
+            {
+                q.CommandText = """
+                    SELECT u.username, u.email, u.uuid, u.created_at, s.expires_at, u.banned_until, u.ban_reason, s.revoked_reason
+                    FROM sessions s JOIN users u ON u.id = s.user_id
+                    WHERE s.token_hash = @h LIMIT 1
+                    """;
+                q.Parameters.AddWithValue("@h", AccountCrypto.Sha256Hex(token));
+                using var r = q.ExecuteReader();
+                if (!r.Read())
+                    return new TokenCheck(401, null, null, false, 0, "Oturum geçersiz veya süresi dolmuş.");
+
+                var expiresAt = r.GetInt64(4);
+                var bannedUntil = r.IsDBNull(5) ? 0 : r.GetInt64(5);
+                var banReason = r.IsDBNull(6) ? null : r.GetString(6);
+                var revokedReason = r.IsDBNull(7) ? null : r.GetString(7);
+                var isBanned = bannedUntil < 0 || bannedUntil > now;
+
+                if (isBanned)
+                {
+                    return new TokenCheck(403, null, string.IsNullOrWhiteSpace(banReason) ? null : banReason.Trim(), true, bannedUntil,
+                        BuildBanMessage(bannedUntil, now, banReason));
+                }
+                if (!string.IsNullOrEmpty(revokedReason))
+                    return new TokenCheck(401, null, null, false, 0, "Oturum sona erdi. Lütfen yeniden giriş yap.");
+                if (expiresAt < now)
+                    return new TokenCheck(401, null, null, false, 0, "Oturumun süresi dolmuş.");
+
+                return new TokenCheck(200, new AccountUser(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3)), null, false, 0, null);
+            }
+        }
+
+        public AccountUser? GetUserByToken(SqliteConnection db, string token)
+        {
+            var check = CheckToken(db, token);
+            return check.Status == 200 ? check.User : null;
         }
 
         public List<object> ListUsers(SqliteConnection db, string query)
@@ -1032,9 +1087,10 @@ public static class AccountServer
 
             using (var upd = db.CreateCommand())
             {
-                upd.CommandText = "UPDATE users SET banned_until = @bu, ban_reason = @br WHERE id = @id; DELETE FROM sessions WHERE user_id = @id;";
+                upd.CommandText = "UPDATE users SET banned_until = @bu, ban_reason = @br WHERE id = @id; UPDATE sessions SET revoked_reason = 'banned', revoked_at = @now WHERE user_id = @id;";
                 upd.Parameters.AddWithValue("@bu", bannedUntil);
                 upd.Parameters.AddWithValue("@br", (object?)cleanReason ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@now", AccountCrypto.Now());
                 upd.Parameters.AddWithValue("@id", userId);
                 upd.ExecuteNonQuery();
             }

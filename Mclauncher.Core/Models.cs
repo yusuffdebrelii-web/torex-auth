@@ -4,7 +4,10 @@ namespace Mclauncher.Core;
 
 public sealed record AccountUser(string Username, string Email, string Uuid, long CreatedAt);
 
-public sealed record AuthSession(AccountUser? User, string ApiUrl, bool Online);
+public sealed record AuthSession(AccountUser? User, string ApiUrl, bool Online, bool Banned = false, string? BanReason = null, long BannedUntil = 0)
+{
+    public bool Permanent => Banned && BannedUntil < 0;
+}
 
 public sealed record RegisterInput(string Username, string Email, string Password);
 
@@ -24,6 +27,10 @@ public sealed class AuthResponse
     public int? RemainingAttempts { get; init; }
     public int? RetryAfterSec { get; init; }
     public AccountUser? User { get; init; }
+    public bool Banned { get; init; }
+    public string? BanReason { get; init; }
+    public long BannedUntil { get; init; }
+    public string? BanUsername { get; init; }
 
     [JsonIgnore]
     public string? Token { get; init; }
