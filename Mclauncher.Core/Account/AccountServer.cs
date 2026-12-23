@@ -115,7 +115,7 @@ public static class AccountServer
         app.Use(async (ctx, next) =>
         {
             ctx.Response.Headers["Access-Control-Allow-Origin"] = "*";
-            ctx.Response.Headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization";
+            ctx.Response.Headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Admin-Key";
             ctx.Response.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
             if (HttpMethods.IsOptions(ctx.Request.Method))
             {
@@ -133,7 +133,7 @@ public static class AccountServer
             await next();
         });
 
-        app.MapGet("/api/health", () => Results.Json(new { ok = true, time = DateTimeOffset.UtcNow.ToString("o") }));
+        app.MapGet("/api/health", () => Results.Json(new { ok = true, time = DateTimeOffset.UtcNow.ToString("o") }, JsonOpts));
 
         app.MapPost("/api/auth/register", async (HttpContext ctx) =>
         {
@@ -448,6 +448,10 @@ public static class AccountServer
         return true;
     }
 
+    private sealed record RegisterInput(string? Username, string? Email, string? Password);
+    private sealed record ResendInput(string? Email);
+    private sealed record VerifyInput(string? Email, string? Code);
+    private sealed record LoginInput(string? Identifier, string? Password);
     private sealed record AdminBanInput(string Identifier, string? Reason, int? DurationMinutes);
     private sealed record AdminUnbanInput(string Identifier);
 
@@ -487,7 +491,7 @@ public static class AccountServer
         <body>
           <div class="wrap">
             <h1>TorexAuth Yönetim Paneli</h1>
-            <div class="sub">Kullanıcıları görüntüle, ara, süreli veya kalıcı banla.</div>
+            <div class="sub">Kullanıcıları görüntüle, ara, süreli veya kalıcı banla ve ban kaldır.</div>
 
             <div class="card">
               <div class="row">
@@ -731,7 +735,6 @@ public static class AccountServer
             }
         }
 
-        // --- Kayıt ---
         public (bool ok, string error, string? code) Register(SqliteConnection db, string username, string email, string password, string ip)
         {
             using (var nameCheck = db.CreateCommand())
@@ -792,7 +795,6 @@ public static class AccountServer
             return code;
         }
 
-        // --- Tekrar kod gönder ---
         public (int status, string? error, string? code, string? username) Resend(SqliteConnection db, string email)
         {
             string? username;
@@ -811,7 +813,6 @@ public static class AccountServer
             return (200, null, code, username);
         }
 
-        // --- Doğrulama ---
         public VerifyOutcome Verify(SqliteConnection db, string email, string code, string ip)
         {
             var now = AccountCrypto.Now();
@@ -871,7 +872,6 @@ public static class AccountServer
             return new VerifyOutcome(200, true, user, token, null);
         }
 
-        // --- Giriş ---
         public LoginOutcome Login(SqliteConnection db, string identifier, string password, string ip)
         {
             var now = AccountCrypto.Now();
@@ -1053,12 +1053,6 @@ public static class AccountServer
             }
         }
 
-        public AccountUser? GetUserByToken(SqliteConnection db, string token)
-        {
-            var check = CheckToken(db, token);
-            return check.Status == 200 ? check.User : null;
-        }
-
         public List<object> ListUsers(SqliteConnection db, string query)
         {
             var result = new List<object>();
@@ -1165,7 +1159,6 @@ public static class AccountServer
             ins.ExecuteNonQuery();
         }
 
-        // --- E-posta (EmailJS) ---
         public async Task<(bool ok, string? error)> SendCodeAsync(string email, string username, string code)
         {
             if (DevMode) return (true, null);
