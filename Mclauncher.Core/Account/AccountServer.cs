@@ -457,6 +457,23 @@ public static class AccountServer
             return Write(ctx, 200, new { ok = true });
         });
 
+        app.MapGet("/api/admin/debug-users", (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var rows = new List<object>();
+            lock (db)
+            {
+                using var q = db.CreateCommand();
+                q.CommandText = "SELECT id, username, username_lower, email FROM users LIMIT 10";
+                using var r = q.ExecuteReader();
+                while (r.Read())
+                {
+                    rows.Add(new { id = r.GetInt64(0), username = r.GetString(1), username_lower = r.GetString(2), email = r.GetString(3) });
+                }
+            }
+            return Write(ctx, 200, new { ok = true, users = rows });
+        });
+
         app.MapGet("/admin", () => Results.Content(AdminHtml, "text/html; charset=utf-8"));
 
         app.MapGet("/api/banned", (HttpContext ctx) =>
