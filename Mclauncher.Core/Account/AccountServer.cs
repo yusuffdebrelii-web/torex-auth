@@ -457,6 +457,309 @@ public static class AccountServer
             return Write(ctx, 200, new { ok = true });
         });
 
+        // ---------- Yönetim (Admin) - gelişmiş ----------
+
+        app.MapGet("/api/admin/user-detail", (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var id = (ctx.Request.Query["identifier"].FirstOrDefault() ?? "").Trim();
+            if (id.Length == 0) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            lock (db)
+            {
+                using var q = db.CreateCommand();
+                q.CommandText = "SELECT id, username, email, uuid, email_verified, failed_attempts, locked_until, banned_until, ban_reason, created_at, last_login_at, is_admin FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                q.Parameters.AddWithValue("@id", "%" + id.ToLowerInvariant() + "%");
+                using var r = q.ExecuteReader();
+                if (!r.Read()) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                var userId = r.GetInt64(0);
+                var username = r.GetString(1);
+                var email = r.GetString(2);
+                var uuid = r.GetString(3);
+                var verified = r.GetInt64(4) != 0;
+                var failed = r.IsDBNull(5) ? 0L : r.GetInt64(5);
+                var lockedUntil = r.IsDBNull(6) ? 0L : r.GetInt64(6);
+                var bannedUntil = r.IsDBNull(7) ? 0L : r.GetInt64(7);
+                var banReason = r.IsDBNull(8) ? null : r.GetString(8);
+                var createdAt = r.GetInt64(9);
+                var lastLoginAt = r.IsDBNull(10) ? (long?)null : r.GetInt64(10);
+                var isAdmin = r.GetInt64(11) != 0;
+                r.Close();
+
+                long sessionCount = 0;
+                using (var sc = db.CreateCommand())
+                {
+                    sc.CommandText = "SELECT COUNT(*) FROM sessions WHERE user_id = @uid";
+                    sc.Parameters.AddWithValue("@uid", userId);
+                    sessionCount = (long)(sc.ExecuteScalar() ?? 0L);
+                }
+                long logCount = 0;
+                using (var lc = db.CreateCommand())
+                {
+                    lc.CommandText = "SELECT COUNT(*) FROM login_logs WHERE user_id = @uid";
+                    lc.Parameters.AddWithValue("@uid", userId);
+                    logCount = (long)(lc.ExecuteScalar() ?? 0L);
+                }
+
+                return Write(ctx, 200, new
+                {
+                    ok = true,
+                    user = new
+                    {
+                        id = userId,
+                        username,
+                        email,
+                        uuid,
+                        verified,
+                        failedAttempts = failed,
+                        lockedUntil,
+                        bannedUntil,
+                        banReason,
+                        createdAt,
+                        lastLoginAt,
+                        isAdmin,
+                        sessionCount,
+                        logCount
+                    }
+                });
+            }
+        });
+
+        app.MapGet("/api/admin/user-logs", (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var id = (ctx.Request.Query["identifier"].FirstOrDefault() ?? "").Trim();
+            if (id.Length == 0) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            var limit = 50;
+            if (int.TryParse(ctx.Request.Query["limit"].FirstOrDefault(), out var l) && l > 0 && l <= 200) limit = l;
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + id.ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                var logs = new List<object>();
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT created_at, success, reason, ip FROM login_logs WHERE user_id = @uid ORDER BY id DESC LIMIT @lim";
+                    q.Parameters.AddWithValue("@uid", userId.Value);
+                    q.Parameters.AddWithValue("@lim", limit);
+                    using var r = q.ExecuteReader();
+                    while (r.Read())
+                    {
+                        logs.Add(new
+                        {
+                            createdAt = r.GetInt64(0),
+                            success = r.GetInt64(1) != 0,
+                            reason = r.IsDBNull(2) ? null : r.GetString(2),
+                            ip = r.IsDBNull(3) ? null : r.GetString(3)
+                        });
+                    }
+                }
+                return Write(ctx, 200, new { ok = true, logs });
+            }
+        });
+
+        app.MapGet("/api/admin/user-sessions", (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var id = (ctx.Request.Query["identifier"].FirstOrDefault() ?? "").Trim();
+            if (id.Length == 0) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + id.ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                var sessions = new List<object>();
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT token_hash, created_at, expires_at, ip, revoked_reason, revoked_at FROM sessions WHERE user_id = @uid ORDER BY created_at DESC LIMIT 50";
+                    q.Parameters.AddWithValue("@uid", userId.Value);
+                    using var r = q.ExecuteReader();
+                    while (r.Read())
+                    {
+                        sessions.Add(new
+                        {
+                            tokenHash = r.GetString(0),
+                            createdAt = r.GetInt64(1),
+                            expiresAt = r.GetInt64(2),
+                            ip = r.IsDBNull(3) ? null : r.GetString(3),
+                            revokedReason = r.IsDBNull(4) ? null : r.GetString(4),
+                            revokedAt = r.IsDBNull(5) ? (long?)null : r.GetInt64(5)
+                        });
+                    }
+                }
+                return Write(ctx, 200, new { ok = true, sessions });
+            }
+        });
+
+        app.MapPost("/api/admin/set-admin", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminSetAdminInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier)) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "UPDATE users SET is_admin = @v WHERE id = @uid";
+                cmd.Parameters.AddWithValue("@v", body.IsAdmin ? 1 : 0);
+                cmd.Parameters.AddWithValue("@uid", userId.Value);
+                cmd.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
+        app.MapPost("/api/admin/unlock", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminUnlockInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier)) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = @uid";
+                cmd.Parameters.AddWithValue("@uid", userId.Value);
+                cmd.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
+        app.MapPost("/api/admin/set-verified", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminSetVerifiedInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier)) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "UPDATE users SET email_verified = @v WHERE id = @uid";
+                cmd.Parameters.AddWithValue("@v", body.Verified ? 1 : 0);
+                cmd.Parameters.AddWithValue("@uid", userId.Value);
+                cmd.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
+        app.MapPost("/api/admin/reset-password", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminResetPasswordInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier) || string.IsNullOrWhiteSpace(body.NewPassword)) return Write(ctx, 400, new { ok = false, error = "Kullanıcı ve yeni şifre gerekli." });
+            if (body.NewPassword.Length < 6) return Write(ctx, 400, new { ok = false, error = "Şifre en az 6 karakter olmalı." });
+            var (hash, salt) = AccountCrypto.HashPassword(body.NewPassword);
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "UPDATE users SET password_hash = @h, password_salt = @s, failed_attempts = 0, locked_until = NULL WHERE id = @uid";
+                cmd.Parameters.AddWithValue("@h", hash);
+                cmd.Parameters.AddWithValue("@s", salt);
+                cmd.Parameters.AddWithValue("@uid", userId.Value);
+                cmd.ExecuteNonQuery();
+                using var rev = db.CreateCommand();
+                rev.CommandText = "UPDATE sessions SET revoked_reason = 'password_reset', revoked_at = @t WHERE user_id = @uid AND revoked_at IS NULL";
+                rev.Parameters.AddWithValue("@t", AccountCrypto.Now());
+                rev.Parameters.AddWithValue("@uid", userId.Value);
+                rev.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
+        app.MapPost("/api/admin/update-email", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminUpdateEmailInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier) || string.IsNullOrWhiteSpace(body.Email)) return Write(ctx, 400, new { ok = false, error = "Kullanıcı ve e-posta gerekli." });
+            var email = body.Email.Trim().ToLowerInvariant();
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT 1 FROM users WHERE email = @e AND id <> @uid LIMIT 1";
+                    q.Parameters.AddWithValue("@e", email);
+                    q.Parameters.AddWithValue("@uid", userId.Value);
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) return Write(ctx, 409, new { ok = false, error = "Bu e-posta zaten kullanılıyor." });
+                }
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "UPDATE users SET email = @e, email_verified = 0 WHERE id = @uid";
+                cmd.Parameters.AddWithValue("@e", email);
+                cmd.Parameters.AddWithValue("@uid", userId.Value);
+                cmd.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
+        app.MapPost("/api/admin/revoke-session", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminRevokeSessionInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.TokenHash)) return Write(ctx, 400, new { ok = false, error = "Token hash gerekli." });
+            lock (db)
+            {
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "UPDATE sessions SET revoked_reason = 'admin_revoke', revoked_at = @t WHERE token_hash = @h AND revoked_at IS NULL";
+                cmd.Parameters.AddWithValue("@t", AccountCrypto.Now());
+                cmd.Parameters.AddWithValue("@h", body.TokenHash.Trim());
+                cmd.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
         app.MapGet("/admin", () => Results.Content(AdminHtml, "text/html; charset=utf-8"));
 
         app.MapGet("/api/banned", (HttpContext ctx) =>
@@ -574,6 +877,12 @@ public static class AccountServer
     private sealed record AdminUnbanInput(string Identifier);
     private sealed record AdminDeleteUserInput(string Identifier);
     private sealed record AdminRenameInput(string Identifier, string NewUsername);
+    private sealed record AdminSetAdminInput(string Identifier, bool IsAdmin);
+    private sealed record AdminUnlockInput(string Identifier);
+    private sealed record AdminResetPasswordInput(string Identifier, string NewPassword);
+    private sealed record AdminSetVerifiedInput(string Identifier, bool Verified);
+    private sealed record AdminUpdateEmailInput(string Identifier, string Email);
+    private sealed record AdminRevokeSessionInput(string TokenHash);
 
     private const string AdminHtml = """
         <!doctype html>
@@ -734,9 +1043,9 @@ public static class AccountServer
                 </div>
                 <table>
                   <thead>
-                    <tr><th>Kullanıcı</th><th>E-posta</th><th>Durum</th><th>Ban Bilgisi</th><th>İşlem</th></tr>
+                    <tr><th>Kullanıcı</th><th>E-posta</th><th>Durum</th><th>Admin</th><th>Ban Bilgisi</th><th>İşlem</th></tr>
                   </thead>
-                  <tbody id="rows"><tr><td colspan="5" style="color:var(--muted)">Bağlanmak için giriş yapın.</td></tr></tbody>
+                  <tbody id="rows"><tr><td colspan="6" style="color:var(--muted)">Bağlanmak için giriş yapın.</td></tr></tbody>
                 </table>
               </div>
 
@@ -752,6 +1061,39 @@ public static class AccountServer
               </div>
             </div>
           </div>
+
+          <!-- Kullanıcı Detay Modalı -->
+          <div id="detailModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:100;display:flex;align-items:center;justify-content:center;padding:20px;">
+            <div class="card" style="max-width:720px;width:100%;max-height:85vh;overflow:auto;position:relative;">
+              <button class="btn-g" onclick="closeDetail()" style="position:absolute;top:12px;right:12px;">✕</button>
+              <h2 id="detailTitle" style="margin-top:0">KULLANICI DETAYI</h2>
+              <div id="detailMsg" class="msg"></div>
+              <div class="tabs" style="margin-top:10px">
+                <button class="tab is-on" type="button" data-dtab="profile" onclick="switchDetailTab('profile')">PROFİL</button>
+                <button class="tab" type="button" data-dtab="logs" onclick="switchDetailTab('logs')">GİRİŞ LOGLARI</button>
+                <button class="tab" type="button" data-dtab="sessions" onclick="switchDetailTab('sessions')">OTURUMLAR</button>
+              </div>
+
+              <div id="dtab-profile" class="panel is-on">
+                <div id="detailProfile"></div>
+                <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="btn-g" onclick="toggleAdmin()">Admin Yetkisi</button>
+                  <button class="btn-g" onclick="toggleVerified()">Doğrulama</button>
+                  <button class="btn-g" onclick="unlockAccount()">Kilidi Aç</button>
+                  <button class="btn-g" onclick="promptResetPassword()">Şifre Sıfırla</button>
+                  <button class="btn-g" onclick="promptUpdateEmail()">E-posta Değiştir</button>
+                  <button class="btn-d" onclick="revokeAllSessions()">Tüm Oturumları Kapat</button>
+                </div>
+              </div>
+              <div id="dtab-logs" class="panel">
+                <div id="detailLogs"></div>
+              </div>
+              <div id="dtab-sessions" class="panel">
+                <div id="detailSessions"></div>
+              </div>
+            </div>
+          </div>
+
           <script>
             const userEl = document.getElementById('user');
             const passEl = document.getElementById('pass');
@@ -842,7 +1184,7 @@ public static class AccountServer
                 if (!res.ok || !data.ok) { setMsg(data.error || 'Hata'); if (res.status === 401 || res.status === 403) showAuth(); return; }
                 setMsg(data.users.length + ' kullanıcı listelendi.');
                 if (data.users.length === 0) {
-                  rowsEl.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">Kayıt bulunamadı.</td></tr>';
+                  rowsEl.innerHTML = '<tr><td colspan="6" style="color:var(--muted)">Kayıt bulunamadı.</td></tr>';
                   return;
                 }
                 const now = Date.now();
@@ -852,6 +1194,8 @@ public static class AccountServer
                   const status = banned
                     ? '<span class="pill p-bad">Banlı</span>'
                     : (u.verified ? '<span class="pill p-ok">Doğrulandı</span>' : '<span class="pill p-mut">Bekliyor</span>');
+                  const adminBadge = u.isAdmin ? '<span class="pill p-ok">Admin</span>' : '<span class="pill p-mut">-</span>';
+                  const detailBtn = `<button class="btn-g" onclick="openDetail('${esc(u.username)}')">Detay</button>`;
                   const banBtn = banned
                     ? `<button class="btn-ok" onclick="unbanUser('${esc(u.username)}')">Banı Kaldır</button>`
                     : `<button class="btn-d" onclick="banUser('${esc(u.username)}')">Banla</button>`;
@@ -861,8 +1205,9 @@ public static class AccountServer
                     <td><b>${esc(u.username)}</b></td>
                     <td>${esc(u.email)}</td>
                     <td>${status}</td>
+                    <td>${adminBadge}</td>
                     <td>${esc(banText)}${u.banReason ? ' · ' + esc(u.banReason) : ''}</td>
-                    <td><div class="act">${banBtn}${renameBtn}${delBtn}</div></td>
+                    <td><div class="act">${detailBtn}${banBtn}${renameBtn}${delBtn}</div></td>
                   </tr>`;
                 }).join('');
 
@@ -935,6 +1280,159 @@ public static class AccountServer
               const data = await res.json();
               setMsg(data.ok ? (username + ' hesabı kaldırıldı.') : (data.error || 'Hesap kaldırılamadı'));
               loadUsers();
+            }
+
+            let currentDetailUser = null;
+
+            function switchDetailTab(tab) {
+              document.querySelectorAll('[data-dtab]').forEach(b => b.classList.toggle('is-on', b.dataset.dtab === tab));
+              document.querySelectorAll('#detailModal .panel').forEach(p => p.classList.toggle('is-on', p.id === 'dtab-' + tab));
+            }
+
+            function openDetail(username) {
+              currentDetailUser = username;
+              document.getElementById('detailTitle').textContent = 'KULLANICI: ' + username;
+              document.getElementById('detailMsg').textContent = '';
+              document.getElementById('detailModal').classList.remove('hidden');
+              loadDetailProfile(username);
+              loadDetailLogs(username);
+              loadDetailSessions(username);
+            }
+
+            function closeDetail() {
+              document.getElementById('detailModal').classList.add('hidden');
+              currentDetailUser = null;
+            }
+
+            async function loadDetailProfile(username) {
+              const el = document.getElementById('detailProfile');
+              el.innerHTML = 'Yükleniyor...';
+              const res = await fetch('/api/admin/user-detail?identifier=' + encodeURIComponent(username), { headers: hdrs() });
+              const data = await res.json();
+              if (!data.ok) { el.textContent = data.error || 'Yüklenemedi'; return; }
+              const u = data.user;
+              const fmt = ts => ts ? new Date(ts).toLocaleString('tr-TR') : '-';
+              const locked = u.lockedUntil && u.lockedUntil > Date.now() ? 'Kilitli (' + Math.ceil((u.lockedUntil - Date.now())/60000) + ' dk)' : 'Açık';
+              const banned = u.bannedUntil < 0 ? 'Kalıcı ban' : (u.bannedUntil > Date.now() ? 'Banlı (' + Math.ceil((u.bannedUntil - Date.now())/60000) + ' dk)' : 'Ban yok');
+              el.innerHTML = `
+                <table style="width:100%">
+                  <tr><td><b>Kullanıcı Adı</b></td><td>${esc(u.username)}</td></tr>
+                  <tr><td><b>E-posta</b></td><td>${esc(u.email)} ${u.verified ? '<span class="pill p-ok">Doğrulandı</span>' : '<span class="pill p-mut">Bekliyor</span>'}</td></tr>
+                  <tr><td><b>UUID</b></td><td style="font-size:10px">${esc(u.uuid)}</td></tr>
+                  <tr><td><b>Admin</b></td><td>${u.isAdmin ? '<span class="pill p-ok">Evet</span>' : '<span class="pill p-mut">Hayır</span>'}</td></tr>
+                  <tr><td><b>Ban Durumu</b></td><td>${esc(banned)}${u.banReason ? ' · ' + esc(u.banReason) : ''}</td></tr>
+                  <tr><td><b>Hesap Durumu</b></td><td>${esc(locked)} · Başarısız deneme: ${u.failedAttempts}</td></tr>
+                  <tr><td><b>Oluşturulma</b></td><td>${fmt(u.createdAt)}</td></tr>
+                  <tr><td><b>Son Giriş</b></td><td>${fmt(u.lastLoginAt)}</td></tr>
+                  <tr><td><b>Oturum Sayısı</b></td><td>${u.sessionCount}</td></tr>
+                  <tr><td><b>Giriş Logu Sayısı</b></td><td>${u.logCount}</td></tr>
+                </table>`;
+            }
+
+            async function loadDetailLogs(username) {
+              const el = document.getElementById('detailLogs');
+              el.innerHTML = 'Yükleniyor...';
+              const res = await fetch('/api/admin/user-logs?identifier=' + encodeURIComponent(username) + '&limit=100', { headers: hdrs() });
+              const data = await res.json();
+              if (!data.ok) { el.textContent = data.error || 'Yüklenemedi'; return; }
+              if (!data.logs.length) { el.innerHTML = '<span style="color:var(--muted)">Log yok.</span>'; return; }
+              el.innerHTML = '<table><thead><tr><th>Tarih</th><th>Durum</th><th>Sebep</th><th>IP</th></tr></thead><tbody>' +
+                data.logs.map(l => `<tr>
+                  <td>${new Date(l.createdAt).toLocaleString('tr-TR')}</td>
+                  <td>${l.success ? '<span class="pill p-ok">Başarılı</span>' : '<span class="pill p-bad">Başarısız</span>'}</td>
+                  <td>${esc(l.reason || '-')}</td>
+                  <td>${esc(l.ip || '-')}</td>
+                </tr>`).join('') + '</tbody></table>';
+            }
+
+            async function loadDetailSessions(username) {
+              const el = document.getElementById('detailSessions');
+              el.innerHTML = 'Yükleniyor...';
+              const res = await fetch('/api/admin/user-sessions?identifier=' + encodeURIComponent(username), { headers: hdrs() });
+              const data = await res.json();
+              if (!data.ok) { el.textContent = data.error || 'Yüklenemedi'; return; }
+              if (!data.sessions.length) { el.innerHTML = '<span style="color:var(--muted)">Oturum yok.</span>'; return; }
+              el.innerHTML = '<table><thead><tr><th>Oluşturulma</th><th>Bitiş</th><th>IP</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>' +
+                data.sessions.map(s => `<tr>
+                  <td>${new Date(s.createdAt).toLocaleString('tr-TR')}</td>
+                  <td>${new Date(s.expiresAt).toLocaleString('tr-TR')}</td>
+                  <td>${esc(s.ip || '-')}</td>
+                  <td>${s.revokedAt ? '<span class="pill p-bad">İptal</span> ' + esc(s.revokedReason || '') : '<span class="pill p-ok">Aktif</span>'}</td>
+                  <td>${s.revokedAt ? '-' : `<button class="btn-d" onclick="revokeSession('${esc(s.tokenHash)}')">İptal</button>`}</td>
+                </tr>`).join('') + '</tbody></table>';
+            }
+
+            async function apiPost(path, body) {
+              const res = await fetch(path, { method: 'POST', headers: hdrs(), body: JSON.stringify(body) });
+              const data = await res.json();
+              return data;
+            }
+
+            async function toggleAdmin() {
+              if (!currentDetailUser) return;
+              const res = await fetch('/api/admin/user-detail?identifier=' + encodeURIComponent(currentDetailUser), { headers: hdrs() });
+              const d = await res.json();
+              const cur = d.ok ? d.user.isAdmin : false;
+              const nd = await apiPost('/api/admin/set-admin', { identifier: currentDetailUser, isAdmin: !cur });
+              setMsg(nd.ok ? 'Admin yetkisi güncellendi.' : (nd.error || 'Başarısız'));
+              loadDetailProfile(currentDetailUser);
+              loadUsers();
+            }
+
+            async function toggleVerified() {
+              if (!currentDetailUser) return;
+              const res = await fetch('/api/admin/user-detail?identifier=' + encodeURIComponent(currentDetailUser), { headers: hdrs() });
+              const d = await res.json();
+              const cur = d.ok ? d.user.verified : false;
+              const nd = await apiPost('/api/admin/set-verified', { identifier: currentDetailUser, verified: !cur });
+              setMsg(nd.ok ? 'Doğrulama durumu güncellendi.' : (nd.error || 'Başarısız'));
+              loadDetailProfile(currentDetailUser);
+              loadUsers();
+            }
+
+            async function unlockAccount() {
+              if (!currentDetailUser) return;
+              const nd = await apiPost('/api/admin/unlock', { identifier: currentDetailUser });
+              setMsg(nd.ok ? 'Hesap kilidi açıldı.' : (nd.error || 'Başarısız'));
+              loadDetailProfile(currentDetailUser);
+            }
+
+            async function promptResetPassword() {
+              if (!currentDetailUser) return;
+              const pw = prompt(currentDetailUser + ' için yeni şifre (en az 6 karakter):');
+              if (pw === null || !pw) return;
+              const nd = await apiPost('/api/admin/reset-password', { identifier: currentDetailUser, newPassword: pw });
+              setMsg(nd.ok ? 'Şifre sıfırlandı, oturumlar kapatıldı.' : (nd.error || 'Başarısız'));
+              loadDetailProfile(currentDetailUser);
+            }
+
+            async function promptUpdateEmail() {
+              if (!currentDetailUser) return;
+              const em = prompt(currentDetailUser + ' için yeni e-posta:');
+              if (em === null || !em) return;
+              const nd = await apiPost('/api/admin/update-email', { identifier: currentDetailUser, email: em.trim() });
+              setMsg(nd.ok ? 'E-posta güncellendi (doğrulama sıfırlandı).' : (nd.error || 'Başarısız'));
+              loadDetailProfile(currentDetailUser);
+              loadUsers();
+            }
+
+            async function revokeSession(tokenHash) {
+              const nd = await apiPost('/api/admin/revoke-session', { tokenHash });
+              setMsg(nd.ok ? 'Oturum iptal edildi.' : (nd.error || 'Başarısız'));
+              if (currentDetailUser) loadDetailSessions(currentDetailUser);
+            }
+
+            async function revokeAllSessions() {
+              if (!currentDetailUser) return;
+              if (!confirm(currentDetailUser + ' tüm oturumları kapatılsın mı?')) return;
+              const res = await fetch('/api/admin/user-sessions?identifier=' + encodeURIComponent(currentDetailUser), { headers: hdrs() });
+              const d = await res.json();
+              if (!d.ok) { setMsg(d.error || 'Başarısız'); return; }
+              for (const s of d.sessions) {
+                if (!s.revokedAt) await apiPost('/api/admin/revoke-session', { tokenHash: s.tokenHash });
+              }
+              setMsg('Tüm oturumlar kapatıldı.');
+              loadDetailSessions(currentDetailUser);
             }
 
             function esc(s) {
@@ -1417,11 +1915,11 @@ public static class AccountServer
             using var q = db.CreateCommand();
             if (string.IsNullOrWhiteSpace(query))
             {
-                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at FROM users ORDER BY id DESC LIMIT 100";
+                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at, is_admin, failed_attempts, locked_until FROM users ORDER BY id DESC LIMIT 100";
             }
             else
             {
-                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at FROM users WHERE username_lower LIKE @q OR email LIKE @q ORDER BY id DESC LIMIT 100";
+                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at, is_admin, failed_attempts, locked_until FROM users WHERE username_lower LIKE @q OR email LIKE @q ORDER BY id DESC LIMIT 100";
                 q.Parameters.AddWithValue("@q", $"%{query.ToLowerInvariant()}%");
             }
             using var r = q.ExecuteReader();
@@ -1436,7 +1934,10 @@ public static class AccountServer
                     bannedUntil = r.IsDBNull(4) ? 0 : r.GetInt64(4),
                     banReason = r.IsDBNull(5) ? null : r.GetString(5),
                     createdAt = r.GetInt64(6),
-                    lastLoginAt = r.IsDBNull(7) ? (long?)null : r.GetInt64(7)
+                    lastLoginAt = r.IsDBNull(7) ? (long?)null : r.GetInt64(7),
+                    isAdmin = r.GetInt64(8) != 0,
+                    failedAttempts = r.IsDBNull(9) ? 0L : r.GetInt64(9),
+                    lockedUntil = r.IsDBNull(10) ? 0L : r.GetInt64(10)
                 });
             }
             return result;
