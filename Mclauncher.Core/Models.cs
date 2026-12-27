@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace Mclauncher.Core;
 
-public sealed record AccountUser(string Username, string Email, string Uuid, long CreatedAt);
+public sealed record AccountUser(string Username, string Email, string Uuid, long CreatedAt, bool IsAdmin = false);
 
 public sealed record AuthSession(AccountUser? User, string ApiUrl, bool Online, bool Banned = false, string? BanReason = null, long BannedUntil = 0)
 {
@@ -46,6 +46,10 @@ public sealed record Settings
     public int Width { get; init; } = 854;
     public int Height { get; init; } = 480;
     public bool MinimizeOnLaunch { get; init; }
+    public bool FpsBoost { get; init; } = true;
+    public bool AutoPerformance { get; init; } = true;
+    public string SkinPath { get; init; } = "";
+    public string BackgroundPath { get; init; } = "";
     public string JvmArgs { get; init; } = "";
     public string LastVersion { get; init; } = "";
     public string LastFabric { get; init; } = "";
@@ -61,6 +65,10 @@ public sealed record SettingsPatch
     public int? Width { get; init; }
     public int? Height { get; init; }
     public bool? MinimizeOnLaunch { get; init; }
+    public bool? FpsBoost { get; init; }
+    public bool? AutoPerformance { get; init; }
+    public string? SkinPath { get; init; }
+    public string? BackgroundPath { get; init; }
     public string? JvmArgs { get; init; }
     public string? LastVersion { get; init; }
     public string? LastFabric { get; init; }
@@ -75,7 +83,9 @@ public sealed record SystemInfo(
     string DefaultGameDir,
     int TotalMemMb,
     int Cpus,
-    string? DetectedJava);
+    string? DetectedJava,
+    string? GpuName = null,
+    int GpuVramMb = 0);
 
 public sealed record VersionSummary(
     string Id,
