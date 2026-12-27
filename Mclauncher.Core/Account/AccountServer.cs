@@ -101,6 +101,15 @@ public static class AccountServer
             cmd.ExecuteNonQuery();
         }
 
+        var founderUsername = Environment.GetEnvironmentVariable("FOUNDER_USERNAME");
+        if (!string.IsNullOrWhiteSpace(founderUsername))
+        {
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE users SET is_admin = 1, is_founder = 1 WHERE username_lower = @u";
+            cmd.Parameters.AddWithValue("@u", founderUsername.Trim().ToLowerInvariant());
+            cmd.ExecuteNonQuery();
+        }
+
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
             Args = [],
@@ -343,6 +352,8 @@ public static class AccountServer
             if (body is null || string.IsNullOrWhiteSpace(body.Identifier))
                 return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı veya e-posta gerekli." });
 
+            if (IsUserAdminOrFounder(db, body.Identifier.Trim()) && !IsFounderAuthorized(ctx, adminKey, db, state, out var ferr)) return ferr!;
+
             bool found;
             string? username;
             long bannedUntil;
@@ -362,6 +373,8 @@ public static class AccountServer
             if (body is null || string.IsNullOrWhiteSpace(body.Identifier))
                 return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı veya e-posta gerekli." });
 
+            if (IsUserAdminOrFounder(db, body.Identifier.Trim()) && !IsFounderAuthorized(ctx, adminKey, db, state, out var ferr)) return ferr!;
+
             bool found;
             string? username;
             lock (db)
@@ -380,6 +393,8 @@ public static class AccountServer
             if (body is null || string.IsNullOrWhiteSpace(body.Identifier))
                 return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı veya e-posta gerekli." });
 
+            if (IsUserAdminOrFounder(db, body.Identifier.Trim()) && !IsFounderAuthorized(ctx, adminKey, db, state, out var ferr)) return ferr!;
+
             bool found;
             string? username;
             lock (db)
@@ -393,7 +408,7 @@ public static class AccountServer
 
         app.MapPost("/api/admin/make-admin", async (HttpContext ctx) =>
         {
-            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            if (!IsFounderAuthorized(ctx, adminKey, db, state, out var err)) return err!;
             var body = await ReadJson<AdminBanInput>(ctx);
             if (body is null || string.IsNullOrWhiteSpace(body.Identifier))
                 return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı veya e-posta gerekli." });
@@ -422,6 +437,8 @@ public static class AccountServer
             var body = await ReadJson<AdminRenameInput>(ctx);
             if (body is null || string.IsNullOrWhiteSpace(body.Identifier) || string.IsNullOrWhiteSpace(body.NewUsername))
                 return Write(ctx, 400, new { ok = false, error = "Kullanıcı ve yeni ad gerekli." });
+
+            if (IsUserAdminOrFounder(db, body.Identifier.Trim()) && !IsFounderAuthorized(ctx, adminKey, db, state, out var ferr)) return ferr!;
             var newUsername = body.NewUsername.Trim();
             if (!AccountCrypto.UsernameRegex().IsMatch(newUsername))
                 return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı 3-16 karakter olmalı; sadece harf, rakam ve alt çizgi." });
@@ -467,7 +484,7 @@ public static class AccountServer
             lock (db)
             {
                 using var q = db.CreateCommand();
-                q.CommandText = "SELECT id, username, email, uuid, email_verified, failed_attempts, locked_until, banned_until, ban_reason, created_at, last_login_at, is_admin FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                q.CommandText = "SELECT id, username, email, uuid, email_verified, failed_attempts, locked_until, banned_until, ban_reason, created_at, last_login_at, is_admin, is_founder FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
                 q.Parameters.AddWithValue("@id", "%" + id.ToLowerInvariant() + "%");
                 using var r = q.ExecuteReader();
                 if (!r.Read()) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
@@ -483,6 +500,7 @@ public static class AccountServer
                 var createdAt = r.GetInt64(9);
                 var lastLoginAt = r.IsDBNull(10) ? (long?)null : r.GetInt64(10);
                 var isAdmin = r.GetInt64(11) != 0;
+                var isFounder = r.GetInt64(12) != 0;
                 r.Close();
 
                 long sessionCount = 0;
@@ -517,6 +535,7 @@ public static class AccountServer
                         createdAt,
                         lastLoginAt,
                         isAdmin,
+                        isFounder,
                         sessionCount,
                         logCount
                     }
@@ -603,7 +622,7 @@ public static class AccountServer
 
         app.MapPost("/api/admin/set-admin", async (HttpContext ctx) =>
         {
-            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            if (!IsFounderAuthorized(ctx, adminKey, db, state, out var err)) return err!;
             var body = await ReadJson<AdminSetAdminInput>(ctx);
             if (body is null || string.IsNullOrWhiteSpace(body.Identifier)) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
             lock (db)
@@ -620,6 +639,31 @@ public static class AccountServer
                 using var cmd = db.CreateCommand();
                 cmd.CommandText = "UPDATE users SET is_admin = @v WHERE id = @uid";
                 cmd.Parameters.AddWithValue("@v", body.IsAdmin ? 1 : 0);
+                cmd.Parameters.AddWithValue("@uid", userId.Value);
+                cmd.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
+        app.MapPost("/api/admin/set-founder", async (HttpContext ctx) =>
+        {
+            if (!IsFounderAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminSetFounderInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier)) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "UPDATE users SET is_founder = @v, is_admin = CASE WHEN @v = 1 THEN 1 ELSE is_admin END WHERE id = @uid";
+                cmd.Parameters.AddWithValue("@v", body.IsFounder ? 1 : 0);
                 cmd.Parameters.AddWithValue("@uid", userId.Value);
                 cmd.ExecuteNonQuery();
             }
@@ -795,7 +839,7 @@ public static class AccountServer
     // ---------- HTTP yardımcıları ----------
 
     private static object PublicUser(AccountUser user) =>
-        new { username = user.Username, email = user.Email, uuid = user.Uuid, createdAt = user.CreatedAt, isAdmin = user.IsAdmin };
+        new { username = user.Username, email = user.Email, uuid = user.Uuid, createdAt = user.CreatedAt, isAdmin = user.IsAdmin, isFounder = user.IsFounder };
 
     private static string ClientIp(HttpContext ctx)
     {
@@ -867,6 +911,45 @@ public static class AccountServer
         return false;
     }
 
+    private static bool IsFounderAuthorized(HttpContext ctx, string? adminKey, SqliteConnection db, ServerState state, out IResult? error)
+    {
+        // Bootstrap anahtarı her zaman tam yetki verir
+        if (!string.IsNullOrWhiteSpace(adminKey))
+        {
+            var provided = ctx.Request.Headers["X-Admin-Key"].FirstOrDefault()?.Trim() ?? "";
+            var a = Encoding.UTF8.GetBytes(provided);
+            var b = Encoding.UTF8.GetBytes(adminKey);
+            if (a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b))
+            {
+                error = null;
+                return true;
+            }
+        }
+        var token = BearerToken(ctx);
+        if (!string.IsNullOrEmpty(token))
+        {
+            TokenCheck check;
+            lock (db) { check = state.CheckToken(db, token); }
+            if (check.Status == 200 && check.User is { IsFounder: true })
+            {
+                error = null;
+                return true;
+            }
+        }
+        error = Write(ctx, 401, new { ok = false, error = "Bu işlem için kurucu yetkisi gerekli." });
+        return false;
+    }
+
+    private static bool IsUserAdminOrFounder(SqliteConnection db, string identifier)
+    {
+        using var q = db.CreateCommand();
+        q.CommandText = "SELECT is_admin, is_founder FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+        q.Parameters.AddWithValue("@id", "%" + identifier.Trim().ToLowerInvariant() + "%");
+        using var r = q.ExecuteReader();
+        if (!r.Read()) return false;
+        return r.GetInt64(0) != 0 || r.GetInt64(1) != 0;
+    }
+
     private sealed record RegisterInput(string? Username, string? Email, string? Password);
     private sealed record ResendInput(string? Email);
     private sealed record VerifyInput(string? Email, string? Code);
@@ -876,6 +959,7 @@ public static class AccountServer
     private sealed record AdminDeleteUserInput(string Identifier);
     private sealed record AdminRenameInput(string Identifier, string NewUsername);
     private sealed record AdminSetAdminInput(string Identifier, bool IsAdmin);
+    private sealed record AdminSetFounderInput(string Identifier, bool IsFounder);
     private sealed record AdminUnlockInput(string Identifier);
     private sealed record AdminResetPasswordInput(string Identifier, string NewPassword);
     private sealed record AdminSetVerifiedInput(string Identifier, bool Verified);
@@ -1077,6 +1161,7 @@ public static class AccountServer
                 <div id="detailProfile"></div>
                 <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
                   <button class="btn-g" onclick="toggleAdmin()">Admin Yetkisi</button>
+                  <button class="btn-g" id="founderBtn" onclick="toggleFounder()">Kurucu Yetkisi</button>
                   <button class="btn-g" onclick="toggleVerified()">Doğrulama</button>
                   <button class="btn-g" onclick="unlockAccount()">Kilidi Aç</button>
                   <button class="btn-g" onclick="promptResetPassword()">Şifre Sıfırla</button>
@@ -1095,7 +1180,7 @@ public static class AccountServer
 
           <script>
             const userEl = document.getElementById('user');
-            (function(){ const k = sessionStorage.getItem('torex_admin_key'); if (k) { const el = document.getElementById('key'); if (el) el.value = k; } })();
+            (function(){ const k = sessionStorage.getItem('torex_admin_key'); if (k) { const el = document.getElementById('key'); if (el) el.value = k; currentIsFounder = true; } })();
             const passEl = document.getElementById('pass');
             const keyEl = document.getElementById('key');
             const qEl = document.getElementById('q');
@@ -1131,6 +1216,7 @@ public static class AccountServer
                 const data = await res.json();
                 if (!res.ok || !data.ok || !data.token) { setMsg(data.error || 'Giriş başarısız.'); return; }
                 sessionStorage.setItem('torex_admin_token', data.token);
+                fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + data.token } }).then(r=>r.json()).then(d=>{ if(d.ok && d.user) { currentIsFounder = !!d.user.isFounder; updateFounderBtn(); } });
                 setMsg('Giriş başarılı. Yükleniyor...');
                 showDashboard();
                 loadUsers();
@@ -1159,6 +1245,7 @@ public static class AccountServer
                 const data = await res.json();
                 if (!res.ok || !data.ok || !data.token) { setMsg(data.error || 'Doğrulama başarısız.'); return; }
                 sessionStorage.setItem('torex_admin_token', data.token);
+                fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + data.token } }).then(r=>r.json()).then(d=>{ if(d.ok && d.user) { currentIsFounder = !!d.user.isFounder; updateFounderBtn(); } });
                 setMsg('Doğrulandı. Yükleniyor...');
                 showDashboard();
                 loadUsers();
@@ -1173,8 +1260,8 @@ public static class AccountServer
                 setMsg(data.ok ? 'Kod tekrar gönderildi.' + (data.devCode ? ' Kod: ' + data.devCode : '') : (data.error || 'Gönderilemedi'));
               } catch (err) { setMsg('Bağlantı hatası: ' + err.message); }
             }
-            function connectKey() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.setItem('torex_admin_key', (keyEl.value||'').trim()); showDashboard(); loadUsers(); }
-            function logout() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.removeItem('torex_admin_key'); showAuth(); setMsg('Çıkış yapıldı.'); }
+            function connectKey() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.setItem('torex_admin_key', (keyEl.value||'').trim()); currentIsFounder = true; updateFounderBtn(); showDashboard(); loadUsers(); }
+            function logout() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.removeItem('torex_admin_key'); currentIsFounder = false; updateFounderBtn(); showAuth(); setMsg('Çıkış yapıldı.'); }
 
             async function loadUsers() {
               const t = sessionStorage.getItem('torex_admin_token');
@@ -1196,7 +1283,7 @@ public static class AccountServer
                   const status = banned
                     ? '<span class="pill p-bad">Banlı</span>'
                     : (u.verified ? '<span class="pill p-ok">Doğrulandı</span>' : '<span class="pill p-mut">Bekliyor</span>');
-                  const adminBadge = u.isAdmin ? '<span class="pill p-ok">Admin</span>' : '<span class="pill p-mut">-</span>';
+                  const adminBadge = (u.isFounder ? '<span class="pill p-ok">Kurucu</span> ' : '') + (u.isAdmin ? '<span class="pill p-ok">Admin</span>' : '<span class="pill p-mut">-</span>');
                   const detailBtn = `<button class="btn-g" onclick="openDetail('${esc(u.username)}')">Detay</button>`;
                   const banBtn = banned
                     ? `<button class="btn-ok" onclick="unbanUser('${esc(u.username)}')">Banı Kaldır</button>`
@@ -1285,6 +1372,7 @@ public static class AccountServer
             }
 
             let currentDetailUser = null;
+            let currentIsFounder = false;
 
             function switchDetailTab(tab) {
               document.querySelectorAll('[data-dtab]').forEach(b => b.classList.toggle('is-on', b.dataset.dtab === tab));
@@ -1296,6 +1384,7 @@ public static class AccountServer
               document.getElementById('detailTitle').textContent = 'KULLANICI: ' + username;
               document.getElementById('detailMsg').textContent = '';
               document.getElementById('detailModal').classList.remove('hidden');
+              updateFounderBtn();
               loadDetailProfile(username);
               loadDetailLogs(username);
               loadDetailSessions(username);
@@ -1322,6 +1411,7 @@ public static class AccountServer
                   <tr><td><b>E-posta</b></td><td>${esc(u.email)} ${u.verified ? '<span class="pill p-ok">Doğrulandı</span>' : '<span class="pill p-mut">Bekliyor</span>'}</td></tr>
                   <tr><td><b>UUID</b></td><td style="font-size:10px">${esc(u.uuid)}</td></tr>
                   <tr><td><b>Admin</b></td><td>${u.isAdmin ? '<span class="pill p-ok">Evet</span>' : '<span class="pill p-mut">Hayır</span>'}</td></tr>
+                  <tr><td><b>Kurucu</b></td><td>${u.isFounder ? '<span class="pill p-ok">Evet</span>' : '<span class="pill p-mut">Hayır</span>'}</td></tr>
                   <tr><td><b>Ban Durumu</b></td><td>${esc(banned)}${u.banReason ? ' · ' + esc(u.banReason) : ''}</td></tr>
                   <tr><td><b>Hesap Durumu</b></td><td>${esc(locked)} · Başarısız deneme: ${u.failedAttempts}</td></tr>
                   <tr><td><b>Oluşturulma</b></td><td>${fmt(u.createdAt)}</td></tr>
@@ -1375,6 +1465,22 @@ public static class AccountServer
               const cur = d.ok ? d.user.isAdmin : false;
               const nd = await apiPost('/api/admin/set-admin', { identifier: currentDetailUser, isAdmin: !cur });
               setMsg(nd.ok ? 'Admin yetkisi güncellendi.' : (nd.error || 'Başarısız'));
+              loadDetailProfile(currentDetailUser);
+              loadUsers();
+            }
+
+            function updateFounderBtn() {
+              const b = document.getElementById('founderBtn');
+              if (b) b.style.display = currentIsFounder ? '' : 'none';
+            }
+
+            async function toggleFounder() {
+              if (!currentDetailUser) return;
+              const res = await fetch('/api/admin/user-detail?identifier=' + encodeURIComponent(currentDetailUser), { headers: hdrs() });
+              const d = await res.json();
+              const cur = d.ok ? d.user.isFounder : false;
+              const nd = await apiPost('/api/admin/set-founder', { identifier: currentDetailUser, isFounder: !cur });
+              setMsg(nd.ok ? 'Kurucu yetkisi güncellendi.' : (nd.error || 'Başarısız'));
               loadDetailProfile(currentDetailUser);
               loadUsers();
             }
@@ -1496,6 +1602,7 @@ public static class AccountServer
         EnsureColumn(db, "users", "banned_until", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(db, "users", "ban_reason", "TEXT");
         EnsureColumn(db, "users", "is_admin", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(db, "users", "is_founder", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(db, "sessions", "revoked_reason", "TEXT");
         EnsureColumn(db, "sessions", "revoked_at", "INTEGER");
     }
@@ -1742,6 +1849,7 @@ public static class AccountServer
             long bannedUntil;
             string? banReason;
             bool isAdmin = false;
+            bool isFounder = false;
 
             using (var q = db.CreateCommand())
             {
@@ -1766,9 +1874,10 @@ public static class AccountServer
                 bannedUntil = r.IsDBNull(10) ? 0 : r.GetInt64(10);
                 banReason = r.IsDBNull(11) ? null : r.GetString(11);
                 isAdmin = !r.IsDBNull(12) && r.GetInt64(12) != 0;
+                isFounder = !r.IsDBNull(13) && r.GetInt64(13) != 0;
             }
 
-            var user = new AccountUser(username, email, uuid, createdAt, isAdmin);
+            var user = new AccountUser(username, email, uuid, createdAt, isAdmin, isFounder);
 
             if (bannedUntil < 0 || bannedUntil > now)
             {
@@ -1842,10 +1951,10 @@ public static class AccountServer
         private static AccountUser? FindUserByEmail(SqliteConnection db, string email)
         {
             using var q = db.CreateCommand();
-            q.CommandText = "SELECT username, email, uuid, created_at, is_admin FROM users WHERE email = @e LIMIT 1";
+            q.CommandText = "SELECT username, email, uuid, created_at, is_admin, is_founder FROM users WHERE email = @e LIMIT 1";
             q.Parameters.AddWithValue("@e", email);
             using var r = q.ExecuteReader();
-            return r.Read() ? new AccountUser(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), !r.IsDBNull(4) && r.GetInt64(4) != 0) : null;
+            return r.Read() ? new AccountUser(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), !r.IsDBNull(4) && r.GetInt64(4) != 0, !r.IsDBNull(5) && r.GetInt64(5) != 0) : null;
         }
 
         private string CreateSession(SqliteConnection db, AccountUser user, string ip, long now)
@@ -1879,7 +1988,7 @@ public static class AccountServer
             using (var q = db.CreateCommand())
             {
                 q.CommandText = """
-                    SELECT u.username, u.email, u.uuid, u.created_at, s.expires_at, u.banned_until, u.ban_reason, s.revoked_reason, u.is_admin
+                    SELECT u.username, u.email, u.uuid, u.created_at, s.expires_at, u.banned_until, u.ban_reason, s.revoked_reason, u.is_admin, u.is_founder
                     FROM sessions s JOIN users u ON u.id = s.user_id
                     WHERE s.token_hash = @h LIMIT 1
                     """;
@@ -1905,7 +2014,8 @@ public static class AccountServer
                     return new TokenCheck(401, null, null, false, 0, "Oturumun süresi dolmuş.");
 
                 var isAdmin = !r.IsDBNull(8) && r.GetInt64(8) != 0;
-                return new TokenCheck(200, new AccountUser(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), isAdmin), null, false, 0, null);
+                var isFounder = !r.IsDBNull(9) && r.GetInt64(9) != 0;
+                return new TokenCheck(200, new AccountUser(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), isAdmin, isFounder), null, false, 0, null);
             }
         }
 
@@ -1915,11 +2025,11 @@ public static class AccountServer
             using var q = db.CreateCommand();
             if (string.IsNullOrWhiteSpace(query))
             {
-                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at, is_admin, failed_attempts, locked_until FROM users ORDER BY id DESC LIMIT 100";
+                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at, is_admin, is_founder, failed_attempts, locked_until FROM users ORDER BY id DESC LIMIT 100";
             }
             else
             {
-                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at, is_admin, failed_attempts, locked_until FROM users WHERE username_lower LIKE @q OR email LIKE @q ORDER BY id DESC LIMIT 100";
+                q.CommandText = "SELECT username, email, uuid, email_verified, banned_until, ban_reason, created_at, last_login_at, is_admin, is_founder, failed_attempts, locked_until FROM users WHERE username_lower LIKE @q OR email LIKE @q ORDER BY id DESC LIMIT 100";
                 q.Parameters.AddWithValue("@q", $"%{query.ToLowerInvariant()}%");
             }
             using var r = q.ExecuteReader();
@@ -1936,8 +2046,9 @@ public static class AccountServer
                     createdAt = r.GetInt64(6),
                     lastLoginAt = r.IsDBNull(7) ? (long?)null : r.GetInt64(7),
                     isAdmin = r.GetInt64(8) != 0,
-                    failedAttempts = r.IsDBNull(9) ? 0L : r.GetInt64(9),
-                    lockedUntil = r.IsDBNull(10) ? 0L : r.GetInt64(10)
+                    isFounder = r.GetInt64(9) != 0,
+                    failedAttempts = r.IsDBNull(10) ? 0L : r.GetInt64(10),
+                    lockedUntil = r.IsDBNull(11) ? 0L : r.GetInt64(11)
                 });
             }
             return result;
