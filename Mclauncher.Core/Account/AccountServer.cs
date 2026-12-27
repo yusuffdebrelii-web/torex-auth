@@ -341,7 +341,7 @@ public static class AccountServer
                 (found, username, bannedUntil) = state.BanUser(db, body.Identifier.Trim(), body.Reason, body.DurationMinutes);
             }
             if (!found) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
-            log($"[admin] Banlandı: {username} (süre: {(bannedUntil < 0 ? "kalıcı" : $"{body.DurationMinutes} dk")}, sebep: {body.Reason ?? "-"})");
+            log($"[admin] Banlandı: {username} (süre: {(bannedUntil < 0 ? "kalııtı" : $"{body.DurationMinutes} dk")}, sebep: {body.Reason ?? "-"})");
             return Write(ctx, 200, new { ok = true, username, bannedUntil });
         });
 
@@ -382,6 +382,16 @@ public static class AccountServer
         });
 
         app.MapGet("/admin", () => Results.Content(AdminHtml, "text/html; charset=utf-8"));
+
+        app.MapGet("/api/banned", (HttpContext ctx) =>
+        {
+            List<object> list;
+            lock (db)
+            {
+                list = state.ListBannedUsers(db);
+            }
+            return Write(ctx, 200, new { ok = true, users = list });
+        });
 
         app.MapFallback(async (HttpContext ctx) =>
         {
@@ -510,7 +520,7 @@ public static class AccountServer
         </head>
         <body>
           <div class="wrap">
-            <h1>TorexAuth Yönetim Paneli</h1>
+            <h1>TorexAuth Yönetimi</h1>
             <div class="sub">Kullanıcıları görüntüle, ara, süreli veya kalıcı banla, ban kaldır ve hesap kaldır.</div>
 
             <div class="card">
@@ -530,12 +540,24 @@ public static class AccountServer
                 <tbody id="rows"><tr><td colspan="5" style="color:var(--mut)">Bağlanmak için ADMIN_KEY girin.</td></tr></tbody>
               </table>
             </div>
+
+            <div class="card">
+              <h2 style="margin:0 0 10px;font-size:17px;">Banlı Kullanıcılar</h2>
+              <div class="sub" style="margin-bottom:10px;">Açıklama, süre ve bitiş zamanı ile birlikte.</div>
+              <table>
+                <thead>
+                  <tr><th>Kullanıcı</th><th>E-posta</th><th>Sebep</th><th>Bitiş</th><th>Kalan</th><th>İşlem</th></tr>
+                </thead>
+                <tbody id="bannedRows"><tr><td colspan="6" style="color:var(--mut)">Bağlanmak için ADMIN_KEY girin.</td></tr></tbody>
+              </table>
+            </div>
           </div>
 
           <script>
             const keyEl = document.getElementById('key');
             const qEl = document.getElementById('q');
             const rowsEl = document.getElementById('rows');
+            const bannedRowsEl = document.getElementById('bannedRows');
             const msgEl = document.getElementById('msg');
             keyEl.value = sessionStorage.getItem('torex_admin_key') || '';
             if (keyEl.value) loadUsers();
@@ -575,6 +597,24 @@ public static class AccountServer
                     <td><div class="act">${banBtn}${delBtn}</div></td>
                   </tr>`;
                 }).join('');
+
+                const bannedUsers = data.users.filter(u => u.bannedUntil < 0 || u.bannedUntil > now);
+                if (bannedUsers.length === 0) {
+                  bannedRowsEl.innerHTML = '<tr><td colspan="6" style="color:var(--mut)">Banlı kullanıcı yok.</td></tr>';
+                } else {
+                  bannedRowsEl.innerHTML = bannedUsers.map(u => {
+                    const expiry = u.bannedUntil < 0 ? 'Kalıcı' : new Date(u.bannedUntil).toLocaleString('tr-TR');
+                    const remaining = u.bannedUntil < 0 ? 'Kalıcı' : (u.bannedUntil > now ? Math.ceil((u.bannedUntil - now)/60000) + ' dk kaldı' : 'Süresi doldu');
+                    return `<tr>
+                      <td><b>${esc(u.username)}</b></td>
+                      <td>${esc(u.email)}</td>
+                      <td>${u.banReason ? esc(u.banReason) : '-'}</td>
+                      <td>${esc(expiry)}</td>
+                      <td>${esc(remaining)}</td>
+                      <td><button class="btn-ok" onclick="unbanUser('${esc(u.username)}')">Banı Kaldır</button></td>
+                    </tr>`;
+                  }).join('');
+                }
               } catch (e) { setMsg('Bağlantı hatası: ' + e.message); }
             }
 
@@ -1111,6 +1151,24 @@ public static class AccountServer
                     banReason = r.IsDBNull(5) ? null : r.GetString(5),
                     createdAt = r.GetInt64(6),
                     lastLoginAt = r.IsDBNull(7) ? (long?)null : r.GetInt64(7)
+                });
+            }
+            return result;
+        }
+
+        public List<object> ListBannedUsers(SqliteConnection db)
+        {
+            var result = new List<object>();
+            using var q = db.CreateCommand();
+            q.CommandText = "SELECT username, ban_reason, banned_until FROM users WHERE banned_until <> 0 ORDER BY banned_until DESC LIMIT 200";
+            using var r = q.ExecuteReader();
+            while (r.Read())
+            {
+                result.Add(new
+                {
+                    username = r.GetString(0),
+                    banReason = r.IsDBNull(1) ? null : r.GetString(1),
+                    bannedUntil = r.GetInt64(2)
                 });
             }
             return result;
