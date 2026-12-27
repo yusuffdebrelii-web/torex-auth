@@ -388,7 +388,14 @@ public static class AccountServer
             List<object> list;
             lock (db)
             {
-                list = state.ListBannedUsers(db);
+                var all = state.ListUsers(db, "");
+                list = new List<object>();
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                foreach (dynamic u in all)
+                {
+                    long bu = u.bannedUntil;
+                    if (bu != 0) list.Add(new { username = u.username, banReason = u.banReason, bannedUntil = bu });
+                }
             }
             return Write(ctx, 200, new { ok = true, users = list });
         });
