@@ -399,11 +399,60 @@ public static class AccountServer
                 return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı veya e-posta gerekli." });
             lock (db)
             {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE LOWER(username) = @id OR LOWER(email) = @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", body.Identifier.Trim().ToLowerInvariant());
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
                 using var cmd = db.CreateCommand();
-                cmd.CommandText = "UPDATE users SET is_admin = 1 WHERE username_lower = @id OR email = @id";
-                cmd.Parameters.AddWithValue("@id", body.Identifier.Trim().ToLowerInvariant());
-                var n = cmd.ExecuteNonQuery();
-                if (n == 0) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                cmd.CommandText = "UPDATE users SET is_admin = 1 WHERE id = @uid";
+                cmd.Parameters.AddWithValue("@uid", userId.Value);
+                cmd.ExecuteNonQuery();
+            }
+            return Write(ctx, 200, new { ok = true });
+        });
+
+        app.MapPost("/api/admin/rename-user", async (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var body = await ReadJson<AdminRenameInput>(ctx);
+            if (body is null || string.IsNullOrWhiteSpace(body.Identifier) || string.IsNullOrWhiteSpace(body.NewUsername))
+                return Write(ctx, 400, new { ok = false, error = "Kullanıcı ve yeni ad gerekli." });
+            var newUsername = body.NewUsername.Trim();
+            if (!AccountCrypto.UsernameRegex().IsMatch(newUsername))
+                return Write(ctx, 400, new { ok = false, error = "Kullanıcı adı 3-16 karakter olmalı; sadece harf, rakam ve alt çizgi." });
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE LOWER(username) = @id OR LOWER(email) = @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", body.Identifier.Trim().ToLowerInvariant());
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) userId = r.GetInt64(0);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                // uniqueness check
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT 1 FROM users WHERE username_lower = @nu AND id <> @uid LIMIT 1";
+                    q.Parameters.AddWithValue("@nu", newUsername.ToLowerInvariant());
+                    q.Parameters.AddWithValue("@uid", userId.Value);
+                    using var r = q.ExecuteReader();
+                    if (r.Read()) return Write(ctx, 409, new { ok = false, error = "Bu kullanıcı adı zaten kullanılıyor." });
+                }
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = "UPDATE users SET username = @nu, username_lower = @nul WHERE id = @uid";
+                    cmd.Parameters.AddWithValue("@nu", newUsername);
+                    cmd.Parameters.AddWithValue("@nul", newUsername.ToLowerInvariant());
+                    cmd.Parameters.AddWithValue("@uid", userId.Value);
+                    cmd.ExecuteNonQuery();
+                }
             }
             return Write(ctx, 200, new { ok = true });
         });
@@ -524,6 +573,7 @@ public static class AccountServer
     private sealed record AdminBanInput(string Identifier, string? Reason, int? DurationMinutes);
     private sealed record AdminUnbanInput(string Identifier);
     private sealed record AdminDeleteUserInput(string Identifier);
+    private sealed record AdminRenameInput(string Identifier, string NewUsername);
 
     private const string AdminHtml = """
         <!doctype html>
@@ -657,13 +707,14 @@ public static class AccountServer
                   const banBtn = banned
                     ? `<button class="btn-ok" onclick="unbanUser('${esc(u.username)}')">Banı Kaldır</button>`
                     : `<button class="btn-d" onclick="banUser('${esc(u.username)}')">Banla</button>`;
+                  const renameBtn = `<button class="btn-g" onclick="renameUser('${esc(u.username)}')">Ad Değiştir</button>`;
                   const delBtn = `<button class="btn-g" onclick="deleteUser('${esc(u.username)}')">Hesap Kaldır</button>`;
                   return `<tr>
                     <td><b>${esc(u.username)}</b></td>
                     <td>${esc(u.email)}</td>
                     <td>${status}</td>
                     <td>${esc(banText)}${u.banReason ? ' · ' + esc(u.banReason) : ''}</td>
-                    <td><div class="act">${banBtn}${delBtn}</div></td>
+                    <td><div class="act">${banBtn}${renameBtn}${delBtn}</div></td>
                   </tr>`;
                 }).join('');
 
@@ -709,6 +760,20 @@ public static class AccountServer
               });
               const data = await res.json();
               setMsg(data.ok ? (username + ' banı kaldırıldı.') : (data.error || 'İşlem başarısız'));
+              loadUsers();
+            }
+
+            async function renameUser(username) {
+              const newName = prompt(username + ' için yeni kullanıcı adı:', username);
+              if (newName === null) return;
+              const trimmed = newName.trim();
+              if (!trimmed || trimmed === username) return;
+              const res = await fetch('/api/admin/rename-user', {
+                method: 'POST', headers: hdrs(),
+                body: JSON.stringify({ identifier: username, newUsername: trimmed })
+              });
+              const data = await res.json();
+              setMsg(data.ok ? (username + ' → ' + trimmed + ' olarak değiştirildi.') : (data.error || 'İsim değiştirilemedi'));
               loadUsers();
             }
 
