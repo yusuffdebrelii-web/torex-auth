@@ -582,74 +582,176 @@ public static class AccountServer
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width,initial-scale=1" />
           <title>TorexAuth Admin</title>
+          <link rel="preconnect" href="https://fonts.googleapis.com">
+          <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+          <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
           <style>
-            :root { --bg:#0e0b18; --card:#191428; --bd:#352c4d; --txt:#f6f0e8; --mut:#a79db8; --acc:#ff9a62; --ok:#4ade80; --bad:#f87171; }
-            * { box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,sans-serif; }
-            body { margin:0; background:var(--bg); color:var(--txt); padding:28px; }
-            .wrap { max-width:980px; margin:0 auto; }
-            h1 { margin:0 0 6px; font-size:22px; }
-            .sub { color:var(--mut); font-size:13px; margin-bottom:20px; }
-            .card { background:var(--card); border:1px solid var(--bd); border-radius:14px; padding:18px; margin-bottom:16px; }
+            :root {
+              --bg:#0b0814; --panel:#171126; --panel2:#201834; --panel3:#2b2146;
+              --border:#453668; --border-soft:#2e244a; --text:#fbf5ea; --muted:#b3a8c7;
+              --accent:#ff9a62; --accent-soft:#ffd6b8; --accent-strong:#fb7b43; --accent-ink:#2b1204;
+              --success:#4ade80; --danger:#f87171; --warn:#fbbf24;
+            }
+            * { box-sizing:border-box; }
+            html,body { margin:0; }
+            body {
+              background:var(--bg); color:var(--text);
+              font-family:system-ui,-apple-system,Segoe UI,sans-serif; font-size:14px; line-height:1.5;
+              min-height:100vh;
+              background-image:
+                linear-gradient(180deg,#55100b1c 0%,#880b0814 55%,#dd0b0814 100%),
+                repeating-linear-gradient(0deg,rgba(42,36,74,0.16) 0 1px,transparent 1px 8px),
+                repeating-linear-gradient(90deg,rgba(42,36,74,0.16) 0 1px,transparent 1px 8px);
+            }
+            .wrap { max-width:1180px; margin:0 auto; padding:24px 20px 40px; }
+            .brand { display:flex; align-items:center; gap:12px; margin-bottom:6px; }
+            .mark { width:44px; height:44px; background:linear-gradient(180deg,#ffc08a,#ff9457 50%,#f9733e); border:2px solid #2b1204; box-shadow:3px 3px 0 #000; display:grid; place-items:center; }
+            .mark span { font-family:'Press Start 2P'; font-size:18px; color:#2b1204; }
+            .brand-text { display:flex; flex-direction:column; line-height:1; }
+            .brand-text .name { font-family:'Press Start 2P'; font-size:16px; color:var(--text); text-shadow:3px 3px 0 #000; }
+            .brand-text .sub { font-family:'Press Start 2P'; font-size:9px; color:var(--accent); margin-top:6px; }
+            h1 { font-family:'Press Start 2P'; font-size:14px; margin:18px 0 6px; color:var(--text); }
+            .sub { color:var(--muted); font-size:13px; margin-bottom:20px; }
+            .card {
+              background:linear-gradient(180deg,#f21c1530,#f2151027 45%,#f2110d20);
+              border:2px solid var(--border); border-radius:4px; padding:18px; margin-bottom:16px;
+              box-shadow:0 6px 0 rgba(0,0,0,0.45);
+            }
+            .card h2 { font-family:'Press Start 2P'; font-size:11px; margin:0 0 10px; color:var(--accent-soft); }
             .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
-            input { background:#120e20; border:1px solid var(--bd); color:var(--txt); padding:9px 12px; border-radius:9px; font-size:13px; outline:none; }
-            input:focus { border-color:var(--acc); }
-            button { border:0; border-radius:9px; padding:9px 14px; font-weight:700; font-size:13px; cursor:pointer; }
-            .btn-p { background:var(--acc); color:#2b1204; }
-            .btn-g { background:#241d38; color:var(--txt); border:1px solid var(--bd); }
-            .btn-d { background:#3a1720; color:#fca5a5; border:1px solid #7f1d1d; }
-            .btn-ok { background:#143322; color:#86efac; border:1px solid #166534; }
+            label { display:block; font-size:11px; color:var(--muted); margin:0 0 4px; font-weight:600; text-transform:uppercase; letter-spacing:0.6px; }
+            input {
+              background:#0e0a1b; border:2px solid var(--border); color:var(--text);
+              padding:9px 12px; border-radius:3px; font-size:13px; outline:none; font-family:inherit;
+            }
+            input:focus { border-color:var(--accent); box-shadow:0 0 0 2px rgba(255,154,98,0.18); }
+            button { border:0; border-radius:3px; padding:9px 14px; font-weight:700; font-size:11px; cursor:pointer; font-family:'Press Start 2P'; letter-spacing:0.5px; transition:transform .08s; }
+            button:active { transform:translateY(2px); }
+            .btn-p { background:linear-gradient(180deg,#ffc08a,#ff9457 50%,#f9733e); color:#2b1204; box-shadow:0 3px 0 #7a3310; }
+            .btn-g { background:#241d38; color:var(--text); border:2px solid var(--border); box-shadow:0 3px 0 #0a0712; }
+            .btn-d { background:#3a1720; color:#fca5a5; border:2px solid #7f1d1d; box-shadow:0 3px 0 #1a0a0f; }
+            .btn-ok { background:#143322; color:#86efac; border:2px solid #166534; box-shadow:0 3px 0 #06200f; }
             .act { display:flex; gap:6px; flex-wrap:wrap; }
             table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
-            th, td { text-align:left; padding:10px 8px; border-bottom:1px solid #261f3a; }
-            th { color:var(--mut); font-size:11px; text-transform:uppercase; }
-            .pill { display:inline-block; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; }
-            .p-ok { background:#143322; color:var(--ok); }
-            .p-bad { background:#3a1720; color:var(--bad); }
-            .p-mut { background:#241d38; color:var(--mut); }
-            .msg { margin-top:10px; font-size:13px; color:var(--acc); }
+            th, td { text-align:left; padding:10px 8px; border-bottom:1px solid #261f3a; vertical-align:top; }
+            th { color:var(--muted); font-size:10px; text-transform:uppercase; font-family:'Press Start 2P'; letter-spacing:0.4px; }
+            .pill { display:inline-block; padding:3px 8px; border-radius:2px; font-size:10px; font-weight:700; font-family:'Press Start 2P'; }
+            .p-ok { background:#143322; color:var(--success); border:1px solid #166534; }
+            .p-bad { background:#3a1720; color:var(--danger); border:1px solid #7f1d1d; }
+            .p-mut { background:#241d38; color:var(--muted); border:1px solid var(--border); }
+            .msg { margin-top:10px; font-size:12px; color:var(--accent); min-height:18px; }
+            .tabs { display:grid; grid-template-columns:repeat(3,1fr); gap:0; background:#120e20; border:2px solid var(--border-soft); border-radius:3px; padding:4px; margin:0 0 18px; }
+            .tab { background:transparent; color:var(--muted); padding:8px 6px; font-size:9px; border-radius:2px; box-shadow:none; }
+            .tab.is-on { background:linear-gradient(180deg,#ffc08a,#ff9457 50%,#f9733e); color:#2b1204; box-shadow:0 3px 0 #7a3310; }
+            .panel { display:none; }
+            .panel.is-on { display:block; }
+            .field { margin-bottom:12px; }
+            .auth-wrap { max-width:520px; margin:24px auto 0; }
+            .footer-note { color:var(--muted); font-size:11px; margin-top:14px; text-align:center; }
+            .hidden { display:none !important; }
           </style>
         </head>
         <body>
           <div class="wrap">
-            <h1>TorexAuth Yönetimi</h1>
-            <div class="sub">Kullanıcıları görüntüle, ara, süreli veya kalıcı banla, ban kaldır ve hesap kaldır.</div>
-
-            <div class="card">
-              <div class="row">
-                <input id="user" type="text" placeholder="Kullanıcı adı" style="min-width:160px" />
-                <input id="pass" type="password" placeholder="Şifre" style="min-width:160px" />
-                <button class="btn-p" onclick="login()">Giriş Yap</button>
-                <input id="q" type="text" placeholder="Kullanıcı adı veya e-posta ara..." style="flex:1;min-width:200px" oninput="loadUsers()" />
+            <div class="brand">
+              <div class="mark"><span>T</span></div>
+              <div class="brand-text">
+                <span class="name">TOREX</span>
+                <span class="sub">AUTH · YÖNETİM</span>
               </div>
-              <div class="row" style="margin-top:8px">
-                <input id="key" type="password" placeholder="ADMIN_KEY (bootstrap)" style="min-width:240px" />
-                <button class="btn-g" onclick="connectKey()">Anahtarla Bağlan</button>
-                <button class="btn-g" onclick="logout()">Çıkış</button>
+            </div>
+            <div id="authCard" class="card auth-wrap">
+              <h1 style="margin-top:0">YÖNETİM PANELİ</h1>
+              <div class="sub">Torex hesabınla giriş yap veya yeni hesap oluştur. Admin yetkisi için hesabın admin olarak işaretlenmelidir.</div>
+
+              <div class="tabs" role="tablist">
+                <button class="tab is-on" type="button" data-tab="login" onclick="switchTab('login')">GİRİŞ YAP</button>
+                <button class="tab" type="button" data-tab="register" onclick="switchTab('register')">KAYIT OL</button>
+                <button class="tab" type="button" data-tab="verify" onclick="switchTab('verify')">DOĞRULA</button>
+              </div>
+
+              <div id="panel-login" class="panel is-on">
+                <div class="field">
+                  <label for="user">Kullanıcı Adı veya E-posta</label>
+                  <input id="user" type="text" placeholder="ör. torexroot" style="width:100%" />
+                </div>
+                <div class="field">
+                  <label for="pass">Şifre</label>
+                  <input id="pass" type="password" placeholder="••••••••" style="width:100%" />
+                </div>
+                <div class="row">
+                  <button class="btn-p" onclick="login()">GİRİŞ YAP</button>
+                </div>
+              </div>
+
+              <div id="panel-register" class="panel">
+                <div class="field">
+                  <label for="regUser">Minecraft Kullanıcı Adı</label>
+                  <input id="regUser" type="text" placeholder="3–16 karakter" style="width:100%" />
+                </div>
+                <div class="field">
+                  <label for="regEmail">E-posta</label>
+                  <input id="regEmail" type="email" placeholder="ad@ornek.com" style="width:100%" />
+                </div>
+                <div class="field">
+                  <label for="regPass">Şifre</label>
+                  <input id="regPass" type="password" placeholder="••••••••" style="width:100%" />
+                </div>
+                <div class="row">
+                  <button class="btn-p" onclick="register()">HESAP OLUŞTUR</button>
+                </div>
+              </div>
+
+              <div id="panel-verify" class="panel">
+                <div class="field">
+                  <label for="verifyEmail">E-posta</label>
+                  <input id="verifyEmail" type="email" placeholder="ad@ornek.com" style="width:100%" />
+                </div>
+                <div class="field">
+                  <label for="verifyCode">6 Haneli Doğrulama Kodu</label>
+                  <input id="verifyCode" type="text" placeholder="000000" style="width:100%" />
+                </div>
+                <div class="row">
+                  <button class="btn-p" onclick="verify()">KODU DOĞRULA</button>
+                  <button class="btn-g" onclick="resend()">TEKRAR GÖNDER</button>
+                </div>
+              </div>
+
+              <div class="row" style="margin-top:16px">
+                <input id="key" type="password" placeholder="ADMIN_KEY (bootstrap)" style="flex:1;min-width:200px" />
+                <button class="btn-g" onclick="connectKey()">ANAHTARLA BAĞLAN</button>
+                <button class="btn-g" onclick="logout()">ÇIKIŞ</button>
               </div>
               <div id="msg" class="msg"></div>
+              <div class="footer-note">Bootstrap: ADMIN_KEY ile bağlanıp kullanıcıyı admin yapabilirsiniz.</div>
             </div>
 
-            <div class="card">
-              <table>
-                <thead>
-                  <tr><th>Kullanıcı</th><th>E-posta</th><th>Durum</th><th>Ban Bilgisi</th><th>İşlem</th></tr>
-                </thead>
-                <tbody id="rows"><tr><td colspan="5" style="color:var(--mut)">Bağlanmak için ADMIN_KEY girin.</td></tr></tbody>
-              </table>
-            </div>
+            <div id="dashboard" class="hidden">
+              <div class="card">
+                <h2>KULLANICILAR</h2>
+                <div class="row" style="margin-bottom:10px">
+                  <input id="q" type="text" placeholder="Kullanıcı adı veya e-posta ara..." style="flex:1;min-width:200px" oninput="loadUsers()" />
+                </div>
+                <table>
+                  <thead>
+                    <tr><th>Kullanıcı</th><th>E-posta</th><th>Durum</th><th>Ban Bilgisi</th><th>İşlem</th></tr>
+                  </thead>
+                  <tbody id="rows"><tr><td colspan="5" style="color:var(--muted)">Bağlanmak için giriş yapın.</td></tr></tbody>
+                </table>
+              </div>
 
-            <div class="card">
-              <h2 style="margin:0 0 10px;font-size:17px;">Banlı Kullanıcılar</h2>
-              <div class="sub" style="margin-bottom:10px;">Açıklama, süre ve bitiş zamanı ile birlikte.</div>
-              <table>
-                <thead>
-                  <tr><th>Kullanıcı</th><th>E-posta</th><th>Sebep</th><th>Bitiş</th><th>Kalan</th><th>İşlem</th></tr>
-                </thead>
-                <tbody id="bannedRows"><tr><td colspan="6" style="color:var(--mut)">Bağlanmak için ADMIN_KEY girin.</td></tr></tbody>
-              </table>
+              <div class="card">
+                <h2>BANLI KULLANICILAR</h2>
+                <div class="sub" style="margin-bottom:10px;">Açıklama, süre ve bitiş zamanı ile birlikte.</div>
+                <table>
+                  <thead>
+                    <tr><th>Kullanıcı</th><th>E-posta</th><th>Sebep</th><th>Bitiş</th><th>Kalan</th><th>İşlem</th></tr>
+                  </thead>
+                  <tbody id="bannedRows"><tr><td colspan="6" style="color:var(--muted)">Bağlanmak için giriş yapın.</td></tr></tbody>
+                </table>
+              </div>
             </div>
           </div>
-
           <script>
             const userEl = document.getElementById('user');
             const passEl = document.getElementById('pass');
@@ -658,16 +760,24 @@ public static class AccountServer
             const rowsEl = document.getElementById('rows');
             const bannedRowsEl = document.getElementById('bannedRows');
             const msgEl = document.getElementById('msg');
+            const authCard = document.getElementById('authCard');
+            const dashboard = document.getElementById('dashboard');
             keyEl.value = sessionStorage.getItem('torex_admin_key') || '';
             const token = sessionStorage.getItem('torex_admin_token') || '';
-            if (token || keyEl.value) loadUsers();
+            if (token || keyEl.value) { showDashboard(); loadUsers(); }
 
             function setMsg(t) { msgEl.textContent = t || ''; }
+            function switchTab(name) {
+              document.querySelectorAll('.tab').forEach(b => b.classList.toggle('is-on', b.dataset.tab === name));
+              document.querySelectorAll('.panel').forEach(p => p.classList.toggle('is-on', p.id === 'panel-' + name));
+            }
             function hdrs() {
               const t = sessionStorage.getItem('torex_admin_token');
               if (t) return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + t };
               return { 'Content-Type': 'application/json', 'X-Admin-Key': (keyEl.value || '').trim() };
             }
+            function showDashboard() { authCard.classList.add('hidden'); dashboard.classList.remove('hidden'); }
+            function showAuth() { dashboard.classList.add('hidden'); authCard.classList.remove('hidden'); }
             async function login() {
               const u = (userEl.value || '').trim();
               const p = passEl.value || '';
@@ -678,11 +788,49 @@ public static class AccountServer
                 if (!res.ok || !data.ok || !data.token) { setMsg(data.error || 'Giriş başarısız.'); return; }
                 sessionStorage.setItem('torex_admin_token', data.token);
                 setMsg('Giriş başarılı. Yükleniyor...');
+                showDashboard();
                 loadUsers();
               } catch (e) { setMsg('Bağlantı hatası: ' + e.message); }
             }
-            function connectKey() { sessionStorage.setItem('torex_admin_key', (keyEl.value||'').trim()); loadUsers(); }
-            function logout() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.removeItem('torex_admin_key'); setMsg('Çıkış yapıldı.'); }
+            async function register() {
+              const u = (document.getElementById('regUser').value || '').trim();
+              const e = (document.getElementById('regEmail').value || '').trim();
+              const p = document.getElementById('regPass').value || '';
+              if (!u || !e || !p) { setMsg('Tüm alanlar gerekli.'); return; }
+              try {
+                const res = await fetch('/api/auth/register', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ username: u, email: e, password: p }) });
+                const data = await res.json();
+                if (!res.ok || !data.ok) { setMsg(data.error || 'Kayıt başarısız.'); return; }
+                setMsg('Kayıt başarılı. Doğrulama sekmesine geçin.' + (data.devCode ? ' Kod: ' + data.devCode : ''));
+                document.getElementById('verifyEmail').value = e;
+                switchTab('verify');
+              } catch (err) { setMsg('Bağlantı hatası: ' + err.message); }
+            }
+            async function verify() {
+              const e = (document.getElementById('verifyEmail').value || '').trim();
+              const c = (document.getElementById('verifyCode').value || '').trim();
+              if (!e || !c) { setMsg('E-posta ve kod gerekli.'); return; }
+              try {
+                const res = await fetch('/api/auth/verify', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ email: e, code: c }) });
+                const data = await res.json();
+                if (!res.ok || !data.ok || !data.token) { setMsg(data.error || 'Doğrulama başarısız.'); return; }
+                sessionStorage.setItem('torex_admin_token', data.token);
+                setMsg('Doğrulandı. Yükleniyor...');
+                showDashboard();
+                loadUsers();
+              } catch (err) { setMsg('Bağlantı hatası: ' + err.message); }
+            }
+            async function resend() {
+              const e = (document.getElementById('verifyEmail').value || '').trim();
+              if (!e) { setMsg('E-posta gerekli.'); return; }
+              try {
+                const res = await fetch('/api/auth/resend', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ email: e }) });
+                const data = await res.json();
+                setMsg(data.ok ? 'Kod tekrar gönderildi.' + (data.devCode ? ' Kod: ' + data.devCode : '') : (data.error || 'Gönderilemedi'));
+              } catch (err) { setMsg('Bağlantı hatası: ' + err.message); }
+            }
+            function connectKey() { sessionStorage.setItem('torex_admin_key', (keyEl.value||'').trim()); showDashboard(); loadUsers(); }
+            function logout() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.removeItem('torex_admin_key'); showAuth(); setMsg('Çıkış yapıldı.'); }
 
             async function loadUsers() {
               const t = sessionStorage.getItem('torex_admin_token');
@@ -691,10 +839,10 @@ public static class AccountServer
               try {
                 const res = await fetch('/api/admin/users?q=' + encodeURIComponent(qEl.value.trim()), { headers: hdrs() });
                 const data = await res.json();
-                if (!res.ok || !data.ok) { setMsg(data.error || 'Hata'); return; }
+                if (!res.ok || !data.ok) { setMsg(data.error || 'Hata'); if (res.status === 401 || res.status === 403) showAuth(); return; }
                 setMsg(data.users.length + ' kullanıcı listelendi.');
                 if (data.users.length === 0) {
-                  rowsEl.innerHTML = '<tr><td colspan="5" style="color:var(--mut)">Kayıt bulunamadı.</td></tr>';
+                  rowsEl.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">Kayıt bulunamadı.</td></tr>';
                   return;
                 }
                 const now = Date.now();
@@ -720,10 +868,11 @@ public static class AccountServer
 
                 const bannedUsers = data.users.filter(u => u.bannedUntil < 0 || u.bannedUntil > now);
                 if (bannedUsers.length === 0) {
-                  bannedRowsEl.innerHTML = '<tr><td colspan="6" style="color:var(--mut)">Banlı kullanıcı yok.</td></tr>';
+                  bannedRowsEl.innerHTML = '<tr><td colspan="6" style="color:var(--muted)">Banlı kullanıcı yok.</td></tr>';
                 } else {
                   bannedRowsEl.innerHTML = bannedUsers.map(u => {
                     const expiry = u.bannedUntil < 0 ? 'Kalıcı' : new Date(u.bannedUntil).toLocaleString('tr-TR');
+   
                     const remaining = u.bannedUntil < 0 ? 'Kalıcı' : (u.bannedUntil > now ? Math.ceil((u.bannedUntil - now)/60000) + ' dk kaldı' : 'Süresi doldu');
                     return `<tr>
                       <td><b>${esc(u.username)}</b></td>
@@ -795,7 +944,6 @@ public static class AccountServer
         </body>
         </html>
         """;
-
     private static void Migrate(SqliteConnection db)
     {
         using var cmd = db.CreateCommand();
