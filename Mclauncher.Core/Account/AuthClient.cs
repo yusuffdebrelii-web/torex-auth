@@ -198,8 +198,9 @@ public sealed class AuthClient : IDisposable
         var uuid = u.TryGetProperty("uuid", out var id) ? id.GetString() : null;
         var createdAt = u.TryGetProperty("createdAt", out var ca) && ca.ValueKind == JsonValueKind.Number ? ca.GetInt64() : 0;
         var isAdmin = u.TryGetProperty("isAdmin", out var ia) && ia.ValueKind == JsonValueKind.True;
+        var isFounder = u.TryGetProperty("isFounder", out var iff) && iff.ValueKind == JsonValueKind.True;
         if (username is null || email is null || uuid is null) return null;
-        return new AccountUser(username, email, uuid, createdAt, isAdmin);
+        return new AccountUser(username, email, uuid, createdAt, isAdmin, isFounder);
     }
 
     private static AuthResponse ParseAuthResponse(int status, JsonElement? json, out string? token)

@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace Mclauncher.Core;
 
-public sealed record AccountUser(string Username, string Email, string Uuid, long CreatedAt, bool IsAdmin = false);
+public sealed record AccountUser(string Username, string Email, string Uuid, long CreatedAt, bool IsAdmin = false, bool IsFounder = false);
 
 public sealed record AuthSession(AccountUser? User, string ApiUrl, bool Online, bool Banned = false, string? BanReason = null, long BannedUntil = 0)
 {
