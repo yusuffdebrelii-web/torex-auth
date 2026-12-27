@@ -402,8 +402,8 @@ public static class AccountServer
                 long? userId = null;
                 using (var q = db.CreateCommand())
                 {
-                    q.CommandText = "SELECT id FROM users WHERE LOWER(username) = @id OR LOWER(email) = @id LIMIT 1";
-                    q.Parameters.AddWithValue("@id", body.Identifier.Trim().ToLowerInvariant());
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
                     using var r = q.ExecuteReader();
                     if (r.Read()) userId = r.GetInt64(0);
                 }
@@ -430,8 +430,8 @@ public static class AccountServer
                 long? userId = null;
                 using (var q = db.CreateCommand())
                 {
-                    q.CommandText = "SELECT id FROM users WHERE LOWER(username) = @id OR LOWER(email) = @id LIMIT 1";
-                    q.Parameters.AddWithValue("@id", body.Identifier.Trim().ToLowerInvariant());
+                    q.CommandText = "SELECT id FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + body.Identifier.Trim().ToLowerInvariant() + "%");
                     using var r = q.ExecuteReader();
                     if (r.Read()) userId = r.GetInt64(0);
                 }
