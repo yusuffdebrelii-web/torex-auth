@@ -1096,6 +1096,7 @@ public static class AccountServer
 
           <script>
             const userEl = document.getElementById('user');
+            (function(){ const k = sessionStorage.getItem('torex_admin_key'); if (k) { const el = document.getElementById('key'); if (el) el.value = k; } })();
             const passEl = document.getElementById('pass');
             const keyEl = document.getElementById('key');
             const qEl = document.getElementById('q');
@@ -1114,9 +1115,11 @@ public static class AccountServer
               document.querySelectorAll('.panel').forEach(p => p.classList.toggle('is-on', p.id === 'panel-' + name));
             }
             function hdrs() {
+              const k = (keyEl.value || sessionStorage.getItem('torex_admin_key') || '').trim();
+              if (k) return { 'Content-Type': 'application/json', 'X-Admin-Key': k };
               const t = sessionStorage.getItem('torex_admin_token');
               if (t) return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + t };
-              return { 'Content-Type': 'application/json', 'X-Admin-Key': (keyEl.value || '').trim() };
+              return { 'Content-Type': 'application/json' };
             }
             function showDashboard() { authCard.classList.add('hidden'); dashboard.classList.remove('hidden'); }
             function showAuth() { dashboard.classList.add('hidden'); authCard.classList.remove('hidden'); }
@@ -1171,7 +1174,7 @@ public static class AccountServer
                 setMsg(data.ok ? 'Kod tekrar gönderildi.' + (data.devCode ? ' Kod: ' + data.devCode : '') : (data.error || 'Gönderilemedi'));
               } catch (err) { setMsg('Bağlantı hatası: ' + err.message); }
             }
-            function connectKey() { sessionStorage.setItem('torex_admin_key', (keyEl.value||'').trim()); showDashboard(); loadUsers(); }
+            function connectKey() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.setItem('torex_admin_key', (keyEl.value||'').trim()); showDashboard(); loadUsers(); }
             function logout() { sessionStorage.removeItem('torex_admin_token'); sessionStorage.removeItem('torex_admin_key'); showAuth(); setMsg('Çıkış yapıldı.'); }
 
             async function loadUsers() {
