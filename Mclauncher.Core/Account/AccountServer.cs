@@ -166,7 +166,7 @@ public static class AccountServer
             (bool ok, string error, string? code) result;
             lock (db)
             {
-                result = state.Register(db, username, email, password, ClientIp(ctx));
+                result = state.Register(db, username, email, password, "");
             }
             if (!result.ok) return Write(ctx, 409, new { ok = false, error = result.error });
 
@@ -216,7 +216,7 @@ public static class AccountServer
             VerifyOutcome result;
             lock (db)
             {
-                result = state.Verify(db, email, code, ClientIp(ctx));
+                result = state.Verify(db, email, code, "");
             }
             if (!result.Ok || result.User is null || result.Token is null)
             {
@@ -248,7 +248,7 @@ public static class AccountServer
             LoginOutcome result;
             lock (db)
             {
-                result = state.Login(db, identifier, password, ClientIp(ctx));
+                result = state.Login(db, identifier, password, "");
             }
             if (result.Logs is not null)
             {
@@ -545,7 +545,7 @@ public static class AccountServer
                 var logs = new List<object>();
                 using (var q = db.CreateCommand())
                 {
-                    q.CommandText = "SELECT created_at, success, reason, ip FROM login_logs WHERE user_id = @uid ORDER BY id DESC LIMIT @lim";
+                    q.CommandText = "SELECT created_at, success, reason FROM login_logs WHERE user_id = @uid ORDER BY id DESC LIMIT @lim";
                     q.Parameters.AddWithValue("@uid", userId.Value);
                     q.Parameters.AddWithValue("@lim", limit);
                     using var r = q.ExecuteReader();
@@ -555,8 +555,7 @@ public static class AccountServer
                         {
                             createdAt = r.GetInt64(0),
                             success = r.GetInt64(1) != 0,
-                            reason = r.IsDBNull(2) ? null : r.GetString(2),
-                            ip = r.IsDBNull(3) ? null : r.GetString(3)
+                            reason = r.IsDBNull(2) ? null : r.GetString(2)
                         });
                     }
                 }
@@ -583,7 +582,7 @@ public static class AccountServer
                 var sessions = new List<object>();
                 using (var q = db.CreateCommand())
                 {
-                    q.CommandText = "SELECT token_hash, created_at, expires_at, ip, revoked_reason, revoked_at FROM sessions WHERE user_id = @uid ORDER BY created_at DESC LIMIT 50";
+                    q.CommandText = "SELECT token_hash, created_at, expires_at, revoked_reason, revoked_at FROM sessions WHERE user_id = @uid ORDER BY created_at DESC LIMIT 50";
                     q.Parameters.AddWithValue("@uid", userId.Value);
                     using var r = q.ExecuteReader();
                     while (r.Read())
@@ -593,9 +592,8 @@ public static class AccountServer
                             tokenHash = r.GetString(0),
                             createdAt = r.GetInt64(1),
                             expiresAt = r.GetInt64(2),
-                            ip = r.IsDBNull(3) ? null : r.GetString(3),
-                            revokedReason = r.IsDBNull(4) ? null : r.GetString(4),
-                            revokedAt = r.IsDBNull(5) ? (long?)null : r.GetInt64(5)
+                            revokedReason = r.IsDBNull(3) ? null : r.GetString(3),
+                            revokedAt = r.IsDBNull(4) ? (long?)null : r.GetInt64(4)
                         });
                     }
                 }
@@ -1040,6 +1038,7 @@ public static class AccountServer
                 <h2>KULLANICILAR</h2>
                 <div class="row" style="margin-bottom:10px">
                   <input id="q" type="text" placeholder="Kullanıcı adı veya e-posta ara..." style="flex:1;min-width:200px" oninput="loadUsers()" />
+                  <button class="btn-g" onclick="logout()">ÇIKIŞ</button>
                 </div>
                 <table>
                   <thead>
@@ -1339,12 +1338,11 @@ public static class AccountServer
               const data = await res.json();
               if (!data.ok) { el.textContent = data.error || 'Yüklenemedi'; return; }
               if (!data.logs.length) { el.innerHTML = '<span style="color:var(--muted)">Log yok.</span>'; return; }
-              el.innerHTML = '<table><thead><tr><th>Tarih</th><th>Durum</th><th>Sebep</th><th>IP</th></tr></thead><tbody>' +
+              el.innerHTML = '<table><thead><tr><th>Tarih</th><th>Durum</th><th>Sebep</th></tr></thead><tbody>' +
                 data.logs.map(l => `<tr>
                   <td>${new Date(l.createdAt).toLocaleString('tr-TR')}</td>
                   <td>${l.success ? '<span class="pill p-ok">Başarılı</span>' : '<span class="pill p-bad">Başarısız</span>'}</td>
                   <td>${esc(l.reason || '-')}</td>
-                  <td>${esc(l.ip || '-')}</td>
                 </tr>`).join('') + '</tbody></table>';
             }
 
@@ -1355,11 +1353,10 @@ public static class AccountServer
               const data = await res.json();
               if (!data.ok) { el.textContent = data.error || 'Yüklenemedi'; return; }
               if (!data.sessions.length) { el.innerHTML = '<span style="color:var(--muted)">Oturum yok.</span>'; return; }
-              el.innerHTML = '<table><thead><tr><th>Oluşturulma</th><th>Bitiş</th><th>IP</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>' +
+              el.innerHTML = '<table><thead><tr><th>Oluşturulma</th><th>Bitiş</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>' +
                 data.sessions.map(s => `<tr>
                   <td>${new Date(s.createdAt).toLocaleString('tr-TR')}</td>
                   <td>${new Date(s.expiresAt).toLocaleString('tr-TR')}</td>
-                  <td>${esc(s.ip || '-')}</td>
                   <td>${s.revokedAt ? '<span class="pill p-bad">İptal</span> ' + esc(s.revokedReason || '') : '<span class="pill p-ok">Aktif</span>'}</td>
                   <td>${s.revokedAt ? '-' : `<button class="btn-d" onclick="revokeSession('${esc(s.tokenHash)}')">İptal</button>`}</td>
                 </tr>`).join('') + '</tbody></table>';
