@@ -390,12 +390,15 @@ public static class AccountServer
             {
                 var all = state.ListUsers(db, "");
                 list = new List<object>();
-                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var debug = new List<object>();
                 foreach (dynamic u in all)
                 {
                     long bu = u.bannedUntil;
+                    debug.Add(new { username = u.username, bannedUntil = bu });
                     if (bu != 0) list.Add(new { username = u.username, banReason = u.banReason, bannedUntil = bu });
                 }
+                // debug info in response temporarily
+                return Write(ctx, 200, new { ok = true, users = list, debug = debug });
             }
             return Write(ctx, 200, new { ok = true, users = list });
         });
