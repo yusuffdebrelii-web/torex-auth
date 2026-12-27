@@ -1160,15 +1160,17 @@ public static class AccountServer
         {
             var result = new List<object>();
             using var q = db.CreateCommand();
-            q.CommandText = "SELECT username, ban_reason, banned_until FROM users WHERE banned_until <> 0 ORDER BY banned_until DESC LIMIT 200";
+            q.CommandText = "SELECT username, ban_reason, banned_until FROM users ORDER BY id DESC LIMIT 200";
             using var r = q.ExecuteReader();
             while (r.Read())
             {
+                var bu = r.IsDBNull(2) ? 0L : r.GetInt64(2);
+                if (bu == 0) continue;
                 result.Add(new
                 {
                     username = r.GetString(0),
                     banReason = r.IsDBNull(1) ? null : r.GetString(1),
-                    bannedUntil = r.GetInt64(2)
+                    bannedUntil = bu
                 });
             }
             return result;
