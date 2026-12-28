@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Data;
+using System.Data.Common;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,6 +13,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Microsoft.Extensions.Logging;
 
 namespace Mclauncher.Core.Account;
@@ -18,6 +21,7 @@ namespace Mclauncher.Core.Account;
 public sealed class AccountServerOptions
 {
     public string? DbPath { get; init; }
+    public string? DatabaseUrl { get; init; }
     public int Port { get; init; } = 8787;
     public string Host { get; init; } = "127.0.0.1";
     public string? AdminKey { get; init; }
@@ -27,9 +31,9 @@ public sealed class AccountServerOptions
 public sealed class AccountServerHandle : IAsyncDisposable
 {
     private readonly WebApplication _app;
-    private readonly SqliteConnection _db;
+    private readonly DbConnection _db;
 
-    internal AccountServerHandle(WebApplication app, SqliteConnection db, string url)
+    internal AccountServerHandle(WebApplication app, DbConnection db, string url)
     {
         _app = app;
         _db = db;
@@ -73,23 +77,35 @@ public static class AccountServer
     {
         var log = options.Log ?? (_ => { });
         var dbPath = string.IsNullOrWhiteSpace(options.DbPath) ? ":memory:" : options.DbPath;
-        if (dbPath != ":memory:")
+        var databaseUrl = !string.IsNullOrWhiteSpace(options.DatabaseUrl)
+            ? options.DatabaseUrl
+            : Environment.GetEnvironmentVariable("DATABASE_URL");
+        var isPg = !string.IsNullOrWhiteSpace(databaseUrl);
+
+        DbConnection db;
+        if (isPg)
         {
-            var dir = Path.GetDirectoryName(Path.GetFullPath(dbPath));
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            log("[hesap-api] Veritabanı: PostgreSQL");
+            db = new NpgsqlConnection(BuildPgConnectionString(databaseUrl!.Trim()));
         }
-
-        var connString = new SqliteConnectionStringBuilder
+        else
         {
-            DataSource = dbPath,
-            Mode = dbPath == ":memory:" ? SqliteOpenMode.Memory : SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
-            Pooling = false
-        }.ToString();
-
-        var db = new SqliteConnection(connString);
+            if (dbPath != ":memory:")
+            {
+                var dir = Path.GetDirectoryName(Path.GetFullPath(dbPath));
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            }
+            var connString = new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = dbPath == ":memory:" ? SqliteOpenMode.Memory : SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Shared,
+                Pooling = false
+            }.ToString();
+            db = new SqliteConnection(connString);
+        }
         db.Open();
-        Migrate(db);
+        Migrate(db, isPg);
 
         // Bootstrap: ADMIN_USERNAME varsa o kullanıcıyı admin yap
         var adminUsername = Environment.GetEnvironmentVariable("ADMIN_USERNAME");
@@ -878,7 +894,7 @@ public static class AccountServer
     private static IResult Write(HttpContext ctx, int status, object payload) =>
         Results.Json(payload, JsonOpts, statusCode: status);
 
-    private static bool IsAdminAuthorized(HttpContext ctx, string? adminKey, SqliteConnection db, ServerState state, out IResult? error)
+    private static bool IsAdminAuthorized(HttpContext ctx, string? adminKey, DbConnection db, ServerState state, out IResult? error)
     {
         // 1) Launcher hesabıyla giriş (Bearer token) — admin kullanıcılar için
         var token = BearerToken(ctx);
@@ -911,7 +927,7 @@ public static class AccountServer
         return false;
     }
 
-    private static bool IsFounderAuthorized(HttpContext ctx, string? adminKey, SqliteConnection db, ServerState state, out IResult? error)
+    private static bool IsFounderAuthorized(HttpContext ctx, string? adminKey, DbConnection db, ServerState state, out IResult? error)
     {
         // Bootstrap anahtarı her zaman tam yetki verir
         if (!string.IsNullOrWhiteSpace(adminKey))
@@ -940,7 +956,7 @@ public static class AccountServer
         return false;
     }
 
-    private static bool IsUserAdminOrFounder(SqliteConnection db, string identifier)
+    private static bool IsUserAdminOrFounder(DbConnection db, string identifier)
     {
         using var q = db.CreateCommand();
         q.CommandText = "SELECT is_admin, is_founder FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
@@ -1548,8 +1564,85 @@ public static class AccountServer
         </body>
         </html>
         """;
-    private static void Migrate(SqliteConnection db)
+    private static string BuildPgConnectionString(string url)
     {
+        if (!url.Contains("://")) return url;
+        var uri = new Uri(url);
+        var userInfo = uri.UserInfo.Split(':', 2);
+        var b = new NpgsqlConnectionStringBuilder
+        {
+            Host = uri.Host,
+            Port = uri.Port > 0 ? uri.Port : 5432,
+            Database = uri.AbsolutePath.Trim('/'),
+            Username = Uri.UnescapeDataString(userInfo[0]),
+            Password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : string.Empty
+        };
+        // Render ic host (nokta yok) SSL istemez; dis host SSL ister.
+        if (uri.Host.Contains('.'))
+        {
+            b.SslMode = SslMode.Require;
+        }
+        return b.ConnectionString;
+    }
+
+    private static void Migrate(DbConnection db, bool isPg)
+    {
+        if (isPg)
+        {
+            using var pg = db.CreateCommand();
+            pg.CommandText = """
+                CREATE TABLE IF NOT EXISTS users (
+                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    username_lower TEXT NOT NULL UNIQUE,
+                    email TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    password_salt TEXT NOT NULL,
+                    uuid TEXT NOT NULL,
+                    email_verified BIGINT NOT NULL DEFAULT 0,
+                    failed_attempts BIGINT NOT NULL DEFAULT 0,
+                    locked_until BIGINT,
+                    banned_until BIGINT NOT NULL DEFAULT 0,
+                    ban_reason TEXT,
+                    created_at BIGINT NOT NULL,
+                    last_login_at BIGINT,
+                    is_admin BIGINT NOT NULL DEFAULT 0,
+                    is_founder BIGINT NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS verification_codes (
+                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at BIGINT NOT NULL,
+                    attempts BIGINT NOT NULL DEFAULT 0,
+                    used BIGINT NOT NULL DEFAULT 0,
+                    created_at BIGINT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_codes_email ON verification_codes(email, used);
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    created_at BIGINT NOT NULL,
+                    expires_at BIGINT NOT NULL,
+                    ip TEXT,
+                    revoked_reason TEXT,
+                    revoked_at BIGINT
+                );
+                CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+                CREATE TABLE IF NOT EXISTS login_logs (
+                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    user_id BIGINT,
+                    username TEXT,
+                    ip TEXT,
+                    success BIGINT NOT NULL,
+                    reason TEXT,
+                    created_at BIGINT NOT NULL
+                );
+                """;
+            pg.ExecuteNonQuery();
+            return;
+        }
+
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             CREATE TABLE IF NOT EXISTS users (
@@ -1599,16 +1692,23 @@ public static class AccountServer
             );
             """;
         cmd.ExecuteNonQuery();
-        EnsureColumn(db, "users", "banned_until", "INTEGER NOT NULL DEFAULT 0");
-        EnsureColumn(db, "users", "ban_reason", "TEXT");
-        EnsureColumn(db, "users", "is_admin", "INTEGER NOT NULL DEFAULT 0");
-        EnsureColumn(db, "users", "is_founder", "INTEGER NOT NULL DEFAULT 0");
-        EnsureColumn(db, "sessions", "revoked_reason", "TEXT");
-        EnsureColumn(db, "sessions", "revoked_at", "INTEGER");
+        EnsureColumn(db, false, "users", "banned_until", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(db, false, "users", "ban_reason", "TEXT");
+        EnsureColumn(db, false, "users", "is_admin", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(db, false, "users", "is_founder", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(db, false, "sessions", "revoked_reason", "TEXT");
+        EnsureColumn(db, false, "sessions", "revoked_at", "INTEGER");
     }
 
-    private static void EnsureColumn(SqliteConnection db, string table, string column, string def)
+    private static void EnsureColumn(DbConnection db, bool isPg, string table, string column, string def)
     {
+        if (isPg)
+        {
+            using var alter = db.CreateCommand();
+            alter.CommandText = $"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {def.Replace("INTEGER", "BIGINT")}";
+            alter.ExecuteNonQuery();
+            return;
+        }
         using var q = db.CreateCommand();
         q.CommandText = $"PRAGMA table_info({table})";
         using var r = q.ExecuteReader();
@@ -1617,9 +1717,9 @@ public static class AccountServer
             if (string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return;
         }
         r.Close();
-        using var alter = db.CreateCommand();
-        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {def}";
-        alter.ExecuteNonQuery();
+        using var alter2 = db.CreateCommand();
+        alter2.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {def}";
+        alter2.ExecuteNonQuery();
     }
 
     // ---------- İş mantığı ----------
@@ -1695,7 +1795,7 @@ public static class AccountServer
             }
         }
 
-        public (bool ok, string error, string? code) Register(SqliteConnection db, string username, string email, string password, string ip)
+        public (bool ok, string error, string? code) Register(DbConnection db, string username, string email, string password, string ip)
         {
             using (var nameCheck = db.CreateCommand())
             {
@@ -1733,7 +1833,7 @@ public static class AccountServer
             return (true, "", code);
         }
 
-        private static string CreateCode(SqliteConnection db, string email, long now)
+        private static string CreateCode(DbConnection db, string email, long now)
         {
             using (var del = db.CreateCommand())
             {
@@ -1755,7 +1855,7 @@ public static class AccountServer
             return code;
         }
 
-        public (int status, string? error, string? code, string? username) Resend(SqliteConnection db, string email)
+        public (int status, string? error, string? code, string? username) Resend(DbConnection db, string email)
         {
             string? username;
             bool verified;
@@ -1773,7 +1873,7 @@ public static class AccountServer
             return (200, null, code, username);
         }
 
-        public VerifyOutcome Verify(SqliteConnection db, string email, string code, string ip)
+        public VerifyOutcome Verify(DbConnection db, string email, string code, string ip)
         {
             var now = AccountCrypto.Now();
             long codeId;
@@ -1789,7 +1889,7 @@ public static class AccountServer
                     return new VerifyOutcome(400, false, null, null, "Doğrulama kodu bulunamadı. Yeni bir kod isteyebilirsin.");
                 codeId = r.GetInt64(0);
                 codeHash = r.GetString(1);
-                attempts = r.GetInt32(2);
+                attempts = (int)r.GetInt64(2);
                 expiresAt = r.GetInt64(3);
             }
 
@@ -1832,7 +1932,7 @@ public static class AccountServer
             return new VerifyOutcome(200, true, user, token, null);
         }
 
-        public LoginOutcome Login(SqliteConnection db, string identifier, string password, string ip)
+        public LoginOutcome Login(DbConnection db, string identifier, string password, string ip)
         {
             var now = AccountCrypto.Now();
             var logs = new List<string>();
@@ -1867,7 +1967,7 @@ public static class AccountServer
                 hash = r.GetString(3);
                 salt = r.GetString(4);
                 verified = r.GetInt64(5) != 0;
-                failed = r.GetInt32(6);
+                failed = (int)r.GetInt64(6);
                 lockedUntil = r.IsDBNull(7) ? null : r.GetInt64(7);
                 uuid = r.GetString(8);
                 createdAt = r.GetInt64(9);
@@ -1948,7 +2048,7 @@ public static class AccountServer
             return new LoginOutcome(200, true, user, token, null, Logs: logs);
         }
 
-        private static AccountUser? FindUserByEmail(SqliteConnection db, string email)
+        private static AccountUser? FindUserByEmail(DbConnection db, string email)
         {
             using var q = db.CreateCommand();
             q.CommandText = "SELECT username, email, uuid, created_at, is_admin, is_founder FROM users WHERE email = @e LIMIT 1";
@@ -1957,7 +2057,7 @@ public static class AccountServer
             return r.Read() ? new AccountUser(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), !r.IsDBNull(4) && r.GetInt64(4) != 0, !r.IsDBNull(5) && r.GetInt64(5) != 0) : null;
         }
 
-        private string CreateSession(SqliteConnection db, AccountUser user, string ip, long now)
+        private string CreateSession(DbConnection db, AccountUser user, string ip, long now)
         {
             var token = AccountCrypto.NewToken();
             using var ins = db.CreateCommand();
@@ -1982,7 +2082,7 @@ public static class AccountServer
                 : $"Banlandınız. Bu hesap geçici olarak yasaklandı ({Math.Max(1, (int)Math.Ceiling((bannedUntil - now) / 60000.0))} dk kaldı).{reasonText}";
         }
 
-        public TokenCheck CheckToken(SqliteConnection db, string token)
+        public TokenCheck CheckToken(DbConnection db, string token)
         {
             var now = AccountCrypto.Now();
             using (var q = db.CreateCommand())
@@ -2019,7 +2119,7 @@ public static class AccountServer
             }
         }
 
-        public List<object> ListUsers(SqliteConnection db, string query)
+        public List<object> ListUsers(DbConnection db, string query)
         {
             var result = new List<object>();
             using var q = db.CreateCommand();
@@ -2054,7 +2154,7 @@ public static class AccountServer
             return result;
         }
 
-        public List<object> ListBannedUsers(SqliteConnection db)
+        public List<object> ListBannedUsers(DbConnection db)
         {
             var result = new List<object>();
             using var q = db.CreateCommand();
@@ -2074,7 +2174,7 @@ public static class AccountServer
             return result;
         }
 
-        public (bool Found, string? Username, long BannedUntil) BanUser(SqliteConnection db, string identifier, string? reason, int? durationMinutes)
+        public (bool Found, string? Username, long BannedUntil) BanUser(DbConnection db, string identifier, string? reason, int? durationMinutes)
         {
             long userId;
             string username;
@@ -2105,7 +2205,7 @@ public static class AccountServer
             return (true, username, bannedUntil);
         }
 
-        public (bool Found, string? Username) UnbanUser(SqliteConnection db, string identifier)
+        public (bool Found, string? Username) UnbanUser(DbConnection db, string identifier)
         {
             long userId;
             string username;
@@ -2128,7 +2228,7 @@ public static class AccountServer
             return (true, username);
         }
 
-        public (bool Found, string? Username) DeleteUser(SqliteConnection db, string identifier)
+        public (bool Found, string? Username) DeleteUser(DbConnection db, string identifier)
         {
             long userId;
             string username;
@@ -2162,7 +2262,7 @@ public static class AccountServer
             return (true, username);
         }
 
-        public void Logout(SqliteConnection db, string token)
+        public void Logout(DbConnection db, string token)
         {
             using var del = db.CreateCommand();
             del.CommandText = "DELETE FROM sessions WHERE token_hash = @h";
@@ -2170,7 +2270,7 @@ public static class AccountServer
             del.ExecuteNonQuery();
         }
 
-        private static void LogLogin(SqliteConnection db, long? userId, string? username, string ip, bool success, string? reason, long now)
+        private static void LogLogin(DbConnection db, long? userId, string? username, string ip, bool success, string? reason, long now)
         {
             using var ins = db.CreateCommand();
             ins.CommandText = "INSERT INTO login_logs (user_id, username, ip, success, reason, created_at) VALUES (@uid, @un, @ip, @s, @r, @ca)";
@@ -2220,6 +2320,25 @@ public static class AccountServer
             {
                 return (false, ex.Message);
             }
+        }
+    }
+}
+
+internal static class DbParameterCollectionExtensions
+{
+    public static void AddWithValue(this DbParameterCollection col, string name, object? value)
+    {
+        var v = value ?? DBNull.Value;
+        switch (col)
+        {
+            case NpgsqlParameterCollection np:
+                np.AddWithValue(name, v);
+                break;
+            case SqliteParameterCollection sq:
+                sq.AddWithValue(name, v);
+                break;
+            default:
+                throw new NotSupportedException("Desteklenmeyen parametre koleksiyonu: " + col.GetType().Name);
         }
     }
 }

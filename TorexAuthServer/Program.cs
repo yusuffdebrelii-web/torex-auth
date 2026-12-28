@@ -20,6 +20,7 @@ await using var server = await AccountServer.StartAsync(new AccountServerOptions
     Host = host,
     Port = port,
     DbPath = dbPath,
+    DatabaseUrl = Environment.GetEnvironmentVariable("DATABASE_URL"),
     AdminKey = adminKey,
     Log = Console.WriteLine
 });
