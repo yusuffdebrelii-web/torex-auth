@@ -1853,7 +1853,7 @@ public static class AccountServer
 
             using (var q = db.CreateCommand())
             {
-                q.CommandText = "SELECT id, username, email, password_hash, password_salt, email_verified, failed_attempts, locked_until, uuid, created_at, banned_until, ban_reason, is_admin FROM users WHERE username_lower = @id OR email = @id LIMIT 1";
+                q.CommandText = "SELECT id, username, email, password_hash, password_salt, email_verified, failed_attempts, locked_until, uuid, created_at, banned_until, ban_reason, is_admin, is_founder FROM users WHERE username_lower = @id OR email = @id LIMIT 1";
                 q.Parameters.AddWithValue("@id", identifier.ToLowerInvariant());
                 using var r = q.ExecuteReader();
                 if (!r.Read())
