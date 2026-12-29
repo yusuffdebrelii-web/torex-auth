@@ -818,6 +818,114 @@ public static class AccountServer
             return Write(ctx, 200, new { ok = true });
         });
 
+        // ---------- Kullanıcının kullandığı modlar ----------
+        app.MapPost("/api/user/mods", async (HttpContext ctx) =>
+        {
+            var token = BearerToken(ctx);
+            if (string.IsNullOrEmpty(token))
+                return Write(ctx, 401, new { ok = false, error = "Oturum belirteci gerekli." });
+            TokenCheck check;
+            lock (db)
+            {
+                check = state.CheckToken(db, token);
+            }
+            if (check.Status != 200 || check.User is null)
+                return Write(ctx, check.Status == 403 ? 403 : 401, new { ok = false, error = check.Error ?? "Oturum geçersiz veya süresi dolmuş." });
+            var body = await ReadJson<UserModsInput>(ctx);
+            if (body is null) return BadBody();
+            var mods = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in body.Mods ?? [])
+            {
+                var name = (raw ?? "").Trim().Replace('\\', '/');
+                name = Path.GetFileName(name);
+                if (name.Length == 0) continue;
+                if (name.Length > 160) name = name[..160];
+                if (seen.Add(name)) mods.Add(name);
+                if (mods.Count >= 200) break;
+            }
+            mods.Sort(StringComparer.OrdinalIgnoreCase);
+            lock (db)
+            {
+                long? userId = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id FROM users WHERE username_lower = @u LIMIT 1";
+                    q.Parameters.AddWithValue("@u", check.User.Username.ToLowerInvariant());
+                    var sc = q.ExecuteScalar();
+                    if (sc is not null && sc is not DBNull) userId = Convert.ToInt64(sc);
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                var json = JsonSerializer.Serialize(mods, JsonOpts);
+                var now = AccountCrypto.Now();
+                long existing = 0;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT COUNT(*) FROM user_mods WHERE user_id = @uid";
+                    q.Parameters.AddWithValue("@uid", userId.Value);
+                    var sc = q.ExecuteScalar();
+                    if (sc is not null && sc is not DBNull) existing = Convert.ToInt64(sc);
+                }
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = existing > 0
+                        ? "UPDATE user_mods SET mods = @m, updated_at = @t WHERE user_id = @uid"
+                        : "INSERT INTO user_mods (user_id, mods, updated_at) VALUES (@uid, @m, @t)";
+                    cmd.Parameters.AddWithValue("@m", json);
+                    cmd.Parameters.AddWithValue("@t", now);
+                    cmd.Parameters.AddWithValue("@uid", userId.Value);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            return Write(ctx, 200, new { ok = true, count = mods.Count });
+        });
+
+        app.MapGet("/api/admin/user-mods", (HttpContext ctx) =>
+        {
+            if (!IsAdminAuthorized(ctx, adminKey, db, state, out var err)) return err!;
+            var id = (ctx.Request.Query["identifier"].FirstOrDefault() ?? "").Trim();
+            if (id.Length == 0) return Write(ctx, 400, new { ok = false, error = "Kullanıcı gerekli." });
+            lock (db)
+            {
+                long? userId = null;
+                string? username = null;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT id, username FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                    q.Parameters.AddWithValue("@id", "%" + id.ToLowerInvariant() + "%");
+                    using var r = q.ExecuteReader();
+                    if (r.Read())
+                    {
+                        userId = r.GetInt64(0);
+                        username = r.GetString(1);
+                    }
+                }
+                if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
+                var mods = new List<string>();
+                long updatedAt = 0;
+                using (var q = db.CreateCommand())
+                {
+                    q.CommandText = "SELECT mods, updated_at FROM user_mods WHERE user_id = @uid LIMIT 1";
+                    q.Parameters.AddWithValue("@uid", userId.Value);
+                    using var r = q.ExecuteReader();
+                    if (r.Read())
+                    {
+                        var raw = r.IsDBNull(0) ? "[]" : r.GetString(0);
+                        updatedAt = r.IsDBNull(1) ? 0L : r.GetInt64(1);
+                        try
+                        {
+                            mods = JsonSerializer.Deserialize<List<string>>(raw, JsonOpts) ?? [];
+                        }
+                        catch
+                        {
+                            mods = [];
+                        }
+                    }
+                }
+                return Write(ctx, 200, new { ok = true, username, mods, updatedAt });
+            }
+        });
+
         app.MapGet("/admin", () => Results.Content(AdminHtml, "text/html; charset=utf-8"));
 
         app.MapGet("/api/banned", (HttpContext ctx) =>
@@ -981,6 +1089,7 @@ public static class AccountServer
     private sealed record AdminSetVerifiedInput(string Identifier, bool Verified);
     private sealed record AdminUpdateEmailInput(string Identifier, string Email);
     private sealed record AdminRevokeSessionInput(string TokenHash);
+    private sealed record UserModsInput(List<string>? Mods);
 
     private const string AdminHtml = """
         <!doctype html>
@@ -1167,8 +1276,9 @@ public static class AccountServer
               <button class="btn-g" onclick="closeDetail()" style="position:absolute;top:12px;right:12px;">✕</button>
               <h2 id="detailTitle" style="margin-top:0">KULLANICI DETAYI</h2>
               <div id="detailMsg" class="msg"></div>
-              <div class="tabs" style="margin-top:10px">
+              <div class="tabs" style="margin-top:10px;grid-template-columns:repeat(4,1fr)">
                 <button class="tab is-on" type="button" data-dtab="profile" onclick="switchDetailTab('profile')">PROFİL</button>
+                <button class="tab" type="button" data-dtab="mods" onclick="switchDetailTab('mods')">KULLANDIĞI MODLAR</button>
                 <button class="tab" type="button" data-dtab="logs" onclick="switchDetailTab('logs')">GİRİŞ LOGLARI</button>
                 <button class="tab" type="button" data-dtab="sessions" onclick="switchDetailTab('sessions')">OTURUMLAR</button>
               </div>
@@ -1184,6 +1294,9 @@ public static class AccountServer
                   <button class="btn-g" onclick="promptUpdateEmail()">E-posta Değiştir</button>
                   <button class="btn-d" onclick="revokeAllSessions()">Tüm Oturumları Kapat</button>
                 </div>
+              </div>
+              <div id="dtab-mods" class="panel">
+                <div id="detailMods"></div>
               </div>
               <div id="dtab-logs" class="panel">
                 <div id="detailLogs"></div>
@@ -1307,7 +1420,7 @@ public static class AccountServer
                   const renameBtn = `<button class="btn-g" onclick="renameUser('${esc(u.username)}')">Ad Değiştir</button>`;
                   const delBtn = `<button class="btn-g" onclick="deleteUser('${esc(u.username)}')">Hesap Kaldır</button>`;
                   return `<tr>
-                    <td><b>${esc(u.username)}</b></td>
+                    <td><b><a href="#" onclick="openDetail('${esc(u.username)}');return false;" style="color:var(--text);text-decoration:none;border-bottom:1px dashed var(--accent);cursor:pointer" title="Kullanıcı detayını aç">${esc(u.username)}</a></b></td>
                     <td>${esc(u.email)}</td>
                     <td>${status}</td>
                     <td>${adminBadge}</td>
@@ -1402,6 +1515,7 @@ public static class AccountServer
               document.getElementById('detailModal').classList.remove('hidden');
               updateFounderBtn();
               loadDetailProfile(username);
+              loadDetailMods(username);
               loadDetailLogs(username);
               loadDetailSessions(username);
             }
@@ -1435,6 +1549,21 @@ public static class AccountServer
                   <tr><td><b>Oturum Sayısı</b></td><td>${u.sessionCount}</td></tr>
                   <tr><td><b>Giriş Logu Sayısı</b></td><td>${u.logCount}</td></tr>
                 </table>`;
+            }
+
+            async function loadDetailMods(username) {
+              const el = document.getElementById('detailMods');
+              el.innerHTML = 'Yükleniyor...';
+              try {
+                const res = await fetch('/api/admin/user-mods?identifier=' + encodeURIComponent(username), { headers: hdrs() });
+                const data = await res.json();
+                if (!data.ok) { el.textContent = data.error || 'Yüklenemedi'; return; }
+                if (!data.mods || !data.mods.length) { el.innerHTML = '<span style="color:var(--muted)">Bu kullanıcı için kayıtlı mod yok.</span>'; return; }
+                const when = data.updatedAt ? new Date(data.updatedAt).toLocaleString('tr-TR') : '-';
+                el.innerHTML = '<div class="sub" style="margin-bottom:8px;">' + data.mods.length + ' mod · Son güncelleme: ' + esc(when) + '</div>' +
+                  '<table><thead><tr><th>#</th><th>Mod</th></tr></thead><tbody>' +
+                  data.mods.map((m, i) => `<tr><td>${i + 1}</td><td>${esc(m)}</td></tr>`).join('') + '</tbody></table>';
+              } catch (e) { el.textContent = 'Bağlantı hatası: ' + e.message; }
             }
 
             async function loadDetailLogs(username) {
@@ -1638,6 +1767,11 @@ public static class AccountServer
                     reason TEXT,
                     created_at BIGINT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS user_mods (
+                    user_id BIGINT PRIMARY KEY,
+                    mods TEXT NOT NULL DEFAULT '[]',
+                    updated_at BIGINT NOT NULL DEFAULT 0
+                );
                 """;
             pg.ExecuteNonQuery();
             return;
@@ -1689,6 +1823,11 @@ public static class AccountServer
                 success INTEGER NOT NULL,
                 reason TEXT,
                 created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS user_mods (
+                user_id INTEGER PRIMARY KEY,
+                mods TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL DEFAULT 0
             );
             """;
         cmd.ExecuteNonQuery();
@@ -2251,6 +2390,7 @@ public static class AccountServer
                 cmd.CommandText = """
                     DELETE FROM sessions WHERE user_id = @uid;
                     DELETE FROM login_logs WHERE user_id = @uid;
+                    DELETE FROM user_mods WHERE user_id = @uid;
                     DELETE FROM verification_codes WHERE email = @em;
                     DELETE FROM users WHERE id = @uid;
                     """;
