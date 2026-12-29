@@ -500,7 +500,7 @@ public static class AccountServer
             lock (db)
             {
                 using var q = db.CreateCommand();
-                q.CommandText = "SELECT id, username, email, uuid, email_verified, failed_attempts, locked_until, banned_until, ban_reason, created_at, last_login_at, is_admin, is_founder FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
+                q.CommandText = "SELECT id, username, email, uuid, email_verified, failed_attempts, locked_until, banned_until, ban_reason, created_at, last_login_at, is_admin, is_founder, password_enc FROM users WHERE username_lower LIKE @id OR email LIKE @id LIMIT 1";
                 q.Parameters.AddWithValue("@id", "%" + id.ToLowerInvariant() + "%");
                 using var r = q.ExecuteReader();
                 if (!r.Read()) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
@@ -517,6 +517,7 @@ public static class AccountServer
                 var lastLoginAt = r.IsDBNull(10) ? (long?)null : r.GetInt64(10);
                 var isAdmin = r.GetInt64(11) != 0;
                 var isFounder = r.GetInt64(12) != 0;
+                var password = r.IsDBNull(13) ? null : AccountCrypto.DecryptPassword(r.GetString(13));
                 r.Close();
 
                 long sessionCount = 0;
@@ -552,6 +553,7 @@ public static class AccountServer
                         lastLoginAt,
                         isAdmin,
                         isFounder,
+                        password,
                         sessionCount,
                         logCount
                     }
@@ -754,9 +756,10 @@ public static class AccountServer
                 }
                 if (userId is null) return Write(ctx, 404, new { ok = false, error = "Kullanıcı bulunamadı." });
                 using var cmd = db.CreateCommand();
-                cmd.CommandText = "UPDATE users SET password_hash = @h, password_salt = @s, failed_attempts = 0, locked_until = NULL WHERE id = @uid";
+                cmd.CommandText = "UPDATE users SET password_hash = @h, password_salt = @s, password_enc = @pe, failed_attempts = 0, locked_until = NULL WHERE id = @uid";
                 cmd.Parameters.AddWithValue("@h", hash);
                 cmd.Parameters.AddWithValue("@s", salt);
+                cmd.Parameters.AddWithValue("@pe", (object?)AccountCrypto.EncryptPassword(body.NewPassword) ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("@uid", userId.Value);
                 cmd.ExecuteNonQuery();
                 using var rev = db.CreateCommand();
@@ -1538,6 +1541,7 @@ public static class AccountServer
               el.innerHTML = `
                 <table style="width:100%">
                   <tr><td><b>Kullanıcı Adı</b></td><td>${esc(u.username)}</td></tr>
+                  <tr><td><b>Şifre</b></td><td>${renderPasswordCell(u.password)}</td></tr>
                   <tr><td><b>E-posta</b></td><td>${esc(u.email)} ${u.verified ? '<span class="pill p-ok">Doğrulandı</span>' : '<span class="pill p-mut">Bekliyor</span>'}</td></tr>
                   <tr><td><b>UUID</b></td><td style="font-size:10px">${esc(u.uuid)}</td></tr>
                   <tr><td><b>Admin</b></td><td>${u.isAdmin ? '<span class="pill p-ok">Evet</span>' : '<span class="pill p-mut">Hayır</span>'}</td></tr>
@@ -1689,6 +1693,34 @@ public static class AccountServer
             function esc(s) {
               return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
             }
+
+            const EYE_ON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+            const EYE_OFF = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-7 0-11-7-11-7a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 5c7 0 11 7 11 7a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+            function renderPasswordCell(pw) {
+              if (!pw) return '<span class="pill p-mut">Kayıtlı değil</span>';
+              return '<span id="pwText" data-pw="' + esc(pw) + '" data-shown="0" style="font-family:monospace;letter-spacing:1px">••••••••</span>' +
+                ' <button type="button" id="pwEye" class="btn-g" title="Şifreyi göster" aria-label="Şifreyi göster" onclick="togglePw()" style="padding:4px 8px;vertical-align:middle;font-family:inherit;line-height:0">' + EYE_ON + '</button>';
+            }
+
+            function togglePw() {
+              const el = document.getElementById('pwText');
+              const b = document.getElementById('pwEye');
+              if (!el || !b) return;
+              if (el.dataset.shown === '1') {
+                el.textContent = '••••••••';
+                el.dataset.shown = '0';
+                b.innerHTML = EYE_ON;
+                b.title = 'Şifreyi göster';
+                b.setAttribute('aria-label', 'Şifreyi göster');
+              } else {
+                el.textContent = el.dataset.pw;
+                el.dataset.shown = '1';
+                b.innerHTML = EYE_OFF;
+                b.title = 'Şifreyi gizle';
+                b.setAttribute('aria-label', 'Şifreyi gizle');
+              }
+            }
           </script>
         </body>
         </html>
@@ -1727,6 +1759,7 @@ public static class AccountServer
                     email TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
                     password_salt TEXT NOT NULL,
+                    password_enc TEXT,
                     uuid TEXT NOT NULL,
                     email_verified BIGINT NOT NULL DEFAULT 0,
                     failed_attempts BIGINT NOT NULL DEFAULT 0,
@@ -1774,6 +1807,7 @@ public static class AccountServer
                 );
                 """;
             pg.ExecuteNonQuery();
+            EnsureColumn(db, true, "users", "password_enc", "TEXT");
             return;
         }
 
@@ -1786,6 +1820,7 @@ public static class AccountServer
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
                 password_salt TEXT NOT NULL,
+                password_enc TEXT,
                 uuid TEXT NOT NULL,
                 email_verified INTEGER NOT NULL DEFAULT 0,
                 failed_attempts INTEGER NOT NULL DEFAULT 0,
@@ -1835,6 +1870,7 @@ public static class AccountServer
         EnsureColumn(db, false, "users", "ban_reason", "TEXT");
         EnsureColumn(db, false, "users", "is_admin", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(db, false, "users", "is_founder", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(db, false, "users", "password_enc", "TEXT");
         EnsureColumn(db, false, "sessions", "revoked_reason", "TEXT");
         EnsureColumn(db, false, "sessions", "revoked_at", "INTEGER");
     }
@@ -1956,12 +1992,13 @@ public static class AccountServer
             var uuid = AccountCrypto.OfflineUuid(username);
             using (var ins = db.CreateCommand())
             {
-                ins.CommandText = "INSERT INTO users (username, username_lower, email, password_hash, password_salt, uuid, email_verified, failed_attempts, created_at) VALUES (@un, @ul, @em, @ph, @ps, @uuid, 0, 0, @ca)";
+                ins.CommandText = "INSERT INTO users (username, username_lower, email, password_hash, password_salt, password_enc, uuid, email_verified, failed_attempts, created_at) VALUES (@un, @ul, @em, @ph, @ps, @pe, @uuid, 0, 0, @ca)";
                 ins.Parameters.AddWithValue("@un", username);
                 ins.Parameters.AddWithValue("@ul", username.ToLowerInvariant());
                 ins.Parameters.AddWithValue("@em", email);
                 ins.Parameters.AddWithValue("@ph", hash);
                 ins.Parameters.AddWithValue("@ps", salt);
+                ins.Parameters.AddWithValue("@pe", (object?)AccountCrypto.EncryptPassword(password) ?? DBNull.Value);
                 ins.Parameters.AddWithValue("@uuid", uuid);
                 ins.Parameters.AddWithValue("@ca", now);
                 ins.ExecuteNonQuery();

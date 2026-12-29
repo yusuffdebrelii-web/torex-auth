@@ -55,6 +55,60 @@ internal static partial class AccountCrypto
         }
     }
 
+    // Admin panelde guncel sifreyi gosterebilmek icin sifrenin sifreli (geri cozulebilir) kopyasi.
+    // Anahtar PASSWORD_ENC_KEY ortam degiskeninden gelir; yoksa sabit varsayilan kullanilir.
+    private const string DefaultPasswordEncKey = "torex-auth-password-enc-v1";
+
+    private static byte[] PasswordEncKey()
+    {
+        var env = Environment.GetEnvironmentVariable("PASSWORD_ENC_KEY");
+        var material = string.IsNullOrWhiteSpace(env) ? DefaultPasswordEncKey : env.Trim();
+        return SHA256.HashData(Encoding.UTF8.GetBytes(material));
+    }
+
+    public static string? EncryptPassword(string password)
+    {
+        try
+        {
+            var nonce = RandomNumberGenerator.GetBytes(12);
+            var plain = Encoding.UTF8.GetBytes(password);
+            var cipher = new byte[plain.Length];
+            var tag = new byte[16];
+            using var aes = new AesGcm(PasswordEncKey(), 16);
+            aes.Encrypt(nonce, plain, cipher, tag);
+            var data = new byte[12 + 16 + cipher.Length];
+            Buffer.BlockCopy(nonce, 0, data, 0, 12);
+            Buffer.BlockCopy(tag, 0, data, 12, 16);
+            Buffer.BlockCopy(cipher, 0, data, 28, cipher.Length);
+            return Convert.ToBase64String(data);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static string? DecryptPassword(string? encrypted)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(encrypted)) return null;
+            var data = Convert.FromBase64String(encrypted);
+            if (data.Length < 28) return null;
+            var nonce = data.AsSpan(0, 12);
+            var tag = data.AsSpan(12, 16);
+            var cipher = data.AsSpan(28);
+            var plain = new byte[cipher.Length];
+            using var aes = new AesGcm(PasswordEncKey(), 16);
+            aes.Decrypt(nonce, cipher, tag, plain);
+            return Encoding.UTF8.GetString(plain);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
     public static string NewCode() => RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
